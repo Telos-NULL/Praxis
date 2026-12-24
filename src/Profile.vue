@@ -57,7 +57,7 @@ main.profilePage {
 .profile .setting-row {
   width: 100%;
   min-height: 52px;
-  padding: 10px 4px;
+  padding: 10px 12px;
   margin: 0;
   font-size: 15px;
   justify-content: flex-start;
@@ -175,6 +175,6 @@ main.profilePage {
   font-size: 13px;
 }
 .profile .data-panel .manage summary {
-  padding-left: 4px;
+  padding-left: 12px;
 }
 </style>

@@ -79,7 +79,11 @@ try {
     await p.locator(".ring").waitFor();
     assert.equal(await p.locator(".ring strong").innerText(), "99.5%");
     await p.reload();
-    await click("继续上次练习");
+    await p
+      .locator(".hero .primary, section > button.solid")
+      .filter({ hasText: /^继续/ })
+      .first()
+      .click();
     await play(items.length - 4, items.length);
     await p.getByText("本轮已全部完成", { exact: false }).waitFor();
     await click("首页");

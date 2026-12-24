@@ -33,10 +33,18 @@ export async function insert(events, pending = true, position) {
     settings.delete("checkpoint");
   }
   settings.put(uid(), "generation");
-  if (position) settings.put(position, "session/" + events[0].b);
-  if (pending && events.length === 1 && events[0]?.type === "score") {
+  if (position) {
+    settings.put(position, "session/" + events[0].b);
+    settings.put(position, "draft/" + position.id);
+  }
+  if (
+    pending &&
+    events.length === 1 &&
+    ["score", "close"].includes(events[0]?.type)
+  ) {
     settings.delete("session/" + events[0].b);
     settings.delete("list/" + events[0].session);
+    settings.delete("draft/" + events[0].session);
   }
   for (const e of events) {
     tx.objectStore("events").put(e, e.id);
@@ -103,7 +111,31 @@ export function project(events, map = new Map(), aliases = new Map()) {
       };
       map.set(e.b, s);
     }
+    if (
+      (e.epoch || "") === s.epoch &&
+      [
+        "task",
+        "answer",
+        "defer",
+        "grading",
+        "focus",
+        "score",
+        "close",
+      ].includes(e.type)
+    ) {
+      const id = e.type === "task" ? e.id : e.session;
+      const t = s.tasks.get(id);
+      if (e.type === "task" || t) {
+        s.lastStudy = { id, time: e.time };
+        if (t) t.touched = e.time;
+      }
+    }
     switch (e.type) {
+      case "focus": {
+        const t = s.tasks.get(e.session);
+        if (t && t.mode === "背题模式") t.cursor = e.cursor;
+        break;
+      }
       case "bank":
         s.versions.push(e);
         s.bank = e;
@@ -139,6 +171,7 @@ export function project(events, map = new Map(), aliases = new Map()) {
         s.activity = {};
         s.days = {};
         s.tasks.clear();
+        s.lastStudy = null;
         s.slots.clear();
         s.conflicts.clear();
         s.finished.clear();
@@ -149,7 +182,10 @@ export function project(events, map = new Map(), aliases = new Map()) {
         s.scores = [];
         break;
       case "round":
-        if ((e.epoch || "") === s.epoch) s.round = e.id;
+        if ((e.epoch || "") === s.epoch) {
+          s.round = e.id;
+          s.lastStudy = null;
+        }
         break;
       case "score":
         s.tasks.delete(e.session);
@@ -234,7 +270,7 @@ export async function readProjection(db) {
     cfg = tx.objectStore("settings"),
     idx = tx.objectStore("events").index("ordered");
   const gen = await cfg.get("generation");
-  let key = (await cfg.get("projection35")) && (await cfg.get("checkpointKey")),
+  let key = (await cfg.get("projection37")) && (await cfg.get("checkpointKey")),
     map = key ? await cfg.get("checkpoint") : new Map(),
     n = 0;
   while (true) {
@@ -282,7 +318,7 @@ export async function readProjection(db) {
   if (n >= 1000 || replay) {
     const save = db.transaction("settings", "readwrite");
     if ((await save.store.get("generation")) === gen) {
-      save.store.put(true, "projection35");
+      save.store.put(true, "projection37");
       save.store.put(key, "checkpointKey");
       save.store.put(map, "checkpoint");
     }

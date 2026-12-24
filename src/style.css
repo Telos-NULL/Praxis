@@ -918,7 +918,7 @@ button.fuzzy {
 .guide-body a,
 .board-settings a {
   color: var(--green);
-  padding: 4px 14px 4px 0;
+  padding: 6px 10px;
   font-size: 14px;
 }
 .guide-body a svg {
@@ -1105,7 +1105,13 @@ dialog.bind-dialog {
   padding-top: 12px;
 }
 .back-link {
-  padding: 4px 0;
+  padding: 8px 12px;
+  min-height: 44px;
+  gap: 6px;
+  margin-inline-start: -10px;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
   margin-bottom: 10px;
   color: var(--green);
 }
@@ -1264,6 +1270,7 @@ summary:focus:not(:focus-visible) {
   outline: none;
 }
 .question-top button {
+  min-width: 44px;
   padding: 8px;
   min-height: 44px;
 }
@@ -1428,5 +1435,58 @@ main.fx .theme-tabs button {
     font-size: 13px;
     gap: 3px;
     padding: 7px 0;
+  }
+}
+
+.hero > div:first-child {
+  min-width: 0;
+}
+.hero .study-mode {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.hero .study-actions .outline:hover {
+  background: #ffffff1c;
+}
+.paused-tasks.manage {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.paused-tasks.manage summary {
+  margin: 0;
+}
+.paused-tasks button {
+  display: flex;
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+}
+@media (max-width: 600px) {
+  .back-link {
+    margin-inline-start: -4px;
+  }
+  .hero:not(.intro) {
+    position: relative;
+    display: block;
+  }
+  .hero .ring {
+    position: absolute;
+    right: 14px;
+    top: 16px;
+  }
+  .hero:not(.intro) .tag {
+    max-width: calc(100% - 86px);
+    min-height: 68px;
+    background: none;
+    padding: 0;
+    display: flex;
+    align-items: center;
+  }
+  .hero .study-actions button {
+    min-height: 44px;
+  }
+  .rail button {
+    padding-inline: 4px;
   }
 }

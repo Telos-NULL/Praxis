@@ -331,43 +331,112 @@ async function safe(label, fn) {
     cancelJob = null;
   }
 }
-async function reload(id = current.value) {
+let explicitBank = false;
+async function reload(id = current.value, restoreRecent = false) {
   const d = await db;
   catalog.value = await job("project");
   const last = current.value,
     filters = [chapter.value, kind.value, query.value];
+  if (restoreRecent && !explicitBank) {
+    const latest = active.value
+      .filter((s) => s.lastStudy)
+      .sort((a, b) => b.lastStudy.time - a.lastStudy.time)[0];
+    if (latest) id = latest.b;
+  }
   await select(active.value.find((s) => s.b === id) || active.value[0]);
-  if (last === current.value)
+  if (last === current.value && !restoreRecent)
     [chapter.value, kind.value, query.value] = filters;
   pending.value = await d.count("queue");
   pendingRefresh.value = false;
 }
-async function select(s) {
-  current.value = localStorage[bankKey] = s?.b || "";
-  questions.value = s
-    ? (await loadParts(s.bank.parts)).filter((q) => !s.aliases.has(q.id))
-    : [];
+async function chooseBank(s) {
+  explicitBank = true;
+  await select(s);
+}
+let bankSelection = 0;
+async function select(s, preferred) {
+  const request = ++bankSelection;
+  const ready = () => request === bankSelection;
+  current.value = s?.b || "";
+  if (!localStorage[bankKey]) localStorage[bankKey] = current.value;
+  const rows = s ? await loadParts(s.bank.parts) : [];
+  if (!ready()) return;
+  questions.value = rows.filter((q) => !s.aliases.has(q.id));
   plan.value = { ...s?.plan };
   query.value = chapter.value = kind.value = "";
   session.value = null;
   pick.value = "";
   result.value = null;
   if (s) {
-    const saved = await (await db).get("settings", "session/" + s.b);
+    const d = await db;
+    let saved = await d.get("settings", "session/" + s.b);
+    if (
+      saved &&
+      (saved.epoch !== s.epoch ||
+        saved.round !== s.round ||
+        s.finished.has(saved.id))
+    )
+      saved = null;
+    const recent = s.lastStudy;
+    const candidate = preferred || s.tasks.get(recent?.id);
+    if (
+      !preferred &&
+      recent &&
+      recent.time > (saved?.savedAt || 0) &&
+      !candidate &&
+      saved?.savedAt
+    )
+      saved = null;
+    if (
+      candidate &&
+      candidate.round === s.round &&
+      (preferred ||
+        !saved ||
+        candidate.id === saved.id ||
+        (recent.time > (saved.savedAt || 0) &&
+          (saved.savedAt || !["背题模式", "单题练习"].includes(saved.mode))))
+    ) {
+      const draft =
+        candidate.id === saved?.id
+          ? saved
+          : await d.get("settings", "draft/" + candidate.id);
+      const { completed, deferred, lastAnswer, inserts, ...task } = candidate;
+      saved = draft || { ...task, i: 0, result: null, pick: "" };
+      if (
+        candidate.mode === "背题模式" &&
+        candidate.cursor &&
+        (!draft || candidate.touched > draft.savedAt)
+      )
+        saved.question = candidate.cursor;
+    }
     if (
       saved &&
       saved.epoch === s.epoch &&
       saved.round === s.round &&
       !s.scores.some((x) => x.session === saved.id)
     ) {
-      saved.ids = await (await db).get("settings", "list/" + saved.id);
-      if (!saved.ids) return;
       const remote = s.tasks.get(saved.id);
-      const previousId = rebuildList(saved.ids, remote)[saved.i];
+      saved.ids = await d.get("settings", "list/" + saved.id);
+      if (!saved.ids && remote?.parts) {
+        saved.ids = await loadParts(remote.parts);
+        await d.put("settings", saved.ids, "list/" + saved.id);
+      }
+      if (!saved.ids) return;
+      if (!ready()) return;
+      const previousId =
+        saved.question || rebuildList(saved.ids, remote)[saved.i];
       saved.ids = rebuildQueue(saved.ids, remote, s.aliases, lookup.value);
-      if (!saved.ids.length) return;
+      if (!saved.ids.length) {
+        s.tasks.delete(saved.id);
+        return;
+      }
       saved.version = s.bank.id;
       saved.baseTotal = new Set(saved.ids).size;
+      if (saved.mode === "背题模式" && previousId)
+        saved.i = Math.max(
+          0,
+          saved.ids.indexOf(s.aliases.get(previousId) || previousId),
+        );
       if (remote?.completed || remote?.deferred) {
         const i = remainingPosition(saved.ids, remote);
         const oral = saved.ids
@@ -424,7 +493,9 @@ async function select(s) {
         saved.pick = "";
         saved.result = null;
       }
+      if (saved.range) [chapter.value, kind.value, query.value] = saved.range;
       session.value = saved;
+      revealed.value = !!saved.revealed && previousId === saved.ids[saved.i];
       pick.value = saved.pick || "";
       result.value = saved.result ?? null;
     }
@@ -452,6 +523,11 @@ async function commitEvent(e, position) {
   changed();
   if (e.type === "score") {
     bank.value.scores.push(e);
+    bank.value.lastStudy = { id: e.session, time: e.time };
+    tick.value++;
+  } else if (e.type === "close") {
+    owner.tasks.delete(e.session);
+    owner.lastStudy = { id: e.session, time: e.time };
     tick.value++;
   } else if (e.type === "grading") {
     const t = owner.tasks.get(e.session);
@@ -459,6 +535,11 @@ async function commitEvent(e, position) {
     tick.value++;
   } else if (["answer", "star", "dismiss", "defer"].includes(e.type)) {
     apply(owner, e);
+    if (e.session) {
+      owner.lastStudy = { id: e.session, time: e.time };
+      const t = owner.tasks.get(e.session);
+      if (t) t.touched = e.time;
+    }
     tick.value++;
   } else await reload();
 }
@@ -503,7 +584,7 @@ function canLeave(r) {
     )
       return false;
   }
-  if (session.value && !saving.value) persist();
+  if (playing.value && session.value && !saving.value) persist();
   return true;
 }
 let renderId = 0;
@@ -601,6 +682,7 @@ watch(
     () => session.value?.grading,
   ],
   () => (revealed.value = false),
+  { flush: "sync" },
 );
 function download(blob, file) {
   const a = document.createElement("a");
@@ -841,39 +923,44 @@ function restore(file) {
 
 const tasks = computed(() => {
   tick.value;
-  return [...(bank.value?.tasks.values() || [])].filter(
-    (t) =>
-      t.round === bank.value.round &&
-      t.id !== session.value?.id &&
-      (t.count < t.total || t.deferred?.size),
-  );
+  return [...(bank.value?.tasks.values() || [])]
+    .filter(
+      (t) =>
+        t.round === bank.value.round &&
+        t.id !== session.value?.id &&
+        (t.count < t.total || t.deferred?.size),
+    )
+    .sort((a, b) => (b.touched || b.time) - (a.touched || a.time));
 });
 async function resume(task) {
   if (session.value && !confirm("切换到这份练习？")) return;
-  const base = await loadParts(task.parts),
-    ids = rebuildQueue(base, task, bank.value.aliases, lookup.value);
-  let i = remainingPosition(ids, task);
-  const oral = ids
-    .map((id, j) => (task.deferred?.has(id) ? j : -1))
-    .filter((j) => j >= 0);
-  const grading = (task.grading || i < 0) && oral.length > 0;
-  if (grading) i = oral.shift();
-  if (i < 0) return message("原练习已无待答题目");
-  const { completed, deferred, lastAnswer, inserts, ...rest } = task;
-  session.value = {
-    ...rest,
-    baseTotal: new Set(ids).size,
-    version: bank.value.bank.id,
-    ids,
-    i,
-    oral,
-    grading,
-  };
-  await (await db).put("settings", base, "list/" + task.id);
-  pick.value = "";
-  result.value = null;
+  await select(bank.value, task);
+  if (!session.value) return message("原练习已无待答题目");
+  await continueSession();
+}
+async function focusTask() {
+  const s = session.value;
+  if (!s || !bank.value.tasks.has(s.id)) return;
+  const owner = bank.value;
+  const e = event(current.value, "focus", {
+    epoch: s.epoch,
+    session: s.id,
+    cursor: s.ids[s.i],
+  });
+  await insert([e]);
+  pending.value++;
+  changed();
+  owner.lastStudy = { id: s.id, time: e.time };
+  const t = owner.tasks.get(s.id);
+  if (!t) return;
+  t.touched = e.time;
+  if (s.mode === "背题模式") t.cursor = e.cursor;
+}
+async function continueSession() {
+  if (!session.value || playing.value) return;
   go(2, true);
   await persist();
+  await focusTask();
 }
 const modes = [
   "顺序练习",
@@ -950,26 +1037,39 @@ async function persist() {
     writing.value--;
   }
 }
-function savePosition() {
-  const s = session.value;
-  return s
-    ? db.then((d) =>
-        d.put(
-          "settings",
-          JSON.parse(
-            JSON.stringify({
-              ...s,
-              ids: undefined,
-              inserts: undefined,
-              pick: pick.value,
-              result: result.value,
-            }),
-          ),
-          "session/" + current.value,
-        ),
-      )
-    : Promise.resolve();
+function snapshotPosition(s) {
+  return JSON.parse(
+    JSON.stringify({
+      ...s,
+      ids: undefined,
+      inserts: undefined,
+      question: s.ids[s.i],
+      revealed: revealed.value,
+      pick: pick.value,
+      result: result.value,
+      savedAt: Date.now(),
+    }),
+  );
 }
+async function savePosition() {
+  const s = session.value,
+    b = current.value;
+  if (!s || settling) return;
+  const position = snapshotPosition(s);
+  localStorage[bankKey] = b;
+  const d = await db,
+    tx = d.transaction("settings", "readwrite");
+  tx.store.put(position, "session/" + b);
+  tx.store.put(position, "draft/" + s.id);
+  await tx.done;
+}
+function revealAnswer() {
+  revealed.value = true;
+  persist();
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && playing.value && !saving.value) persist();
+});
 async function start(mode, one, custom) {
   now.value = Date.now();
   let pool = one
@@ -1017,13 +1117,31 @@ async function start(mode, one, custom) {
     pool = pool.slice(0, Math.max(1, +limit.value || 25));
   }
   if (!pool.length) return message("当前范围没有符合条件的题目");
-  if (session.value && !confirm("改为开始新练习？已提交的答案会保留。")) return;
+  if (
+    session.value &&
+    !confirm("开始新练习？当前进度将保留在其他未完成练习中。")
+  )
+    return;
   session.value = {
     id: uid(),
     version: bank.value.bank.id,
     epoch: bank.value.epoch,
     round: bank.value.round,
     mode,
+    range:
+      page.value === 2 && !custom && !one
+        ? [chapter.value, kind.value, query.value]
+        : undefined,
+    scope:
+      page.value === 2 && !custom && !one
+        ? [
+            chapter.value,
+            kind.value === "" ? "" : kinds[kind.value],
+            query.value,
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        : "",
     i: 0,
     ids: pool.map((q) => q.id),
     hits: 0,
@@ -1036,9 +1154,10 @@ async function start(mode, one, custom) {
   };
   session.value.baseTotal = pool.length;
   const { ids, ...task } = session.value;
+  if (task.range) task.range = [...task.range];
   const list = Array.from(ids);
   await (await db).put("settings", list, "list/" + task.id);
-  if (!["背题模式", "单题练习"].includes(mode)) {
+  {
     const parts = await job("save", { qs: list });
     const e = event(current.value, "task", {
       ...task,
@@ -1048,6 +1167,7 @@ async function start(mode, one, custom) {
     e.id = task.id;
     await insert([e]);
     bank.value.tasks.set(e.id, e);
+    bank.value.lastStudy = { id: e.id, time: e.time };
     pending.value++;
     changed();
   }
@@ -1121,6 +1241,9 @@ async function submit(rating) {
       JSON.parse(
         JSON.stringify({
           ...position,
+          question: x.id,
+          savedAt: eventData.time,
+          revealed: revealed.value,
           count,
           hits,
           subjective: selfCount,
@@ -1174,6 +1297,7 @@ async function next() {
   result.value = null;
   pick.value = "";
   await persist();
+  if (session.value?.mode === "背题模式") await focusTask();
 }
 let settling = false;
 async function finish() {
@@ -1184,8 +1308,7 @@ async function finish() {
   try {
     stopAuto();
     if (s.mode === "背题模式") {
-      await (await db).delete("settings", "session/" + current.value);
-      await (await db).delete("settings", "list/" + s.id);
+      await action("close", { session: s.id });
     }
     if (s.mode !== "背题模式")
       await action("score", {
@@ -1206,6 +1329,41 @@ async function finish() {
   } finally {
     settling = false;
     writing.value--;
+  }
+}
+const homeLabel = computed(() => {
+  const s = session.value;
+  if (!s)
+    return !missing.value.length
+      ? "开始新一轮"
+      : done.value
+        ? "继续顺序刷题"
+        : "开始顺序刷题";
+  return (
+    {
+      背题模式: "继续背题",
+      模拟考试: s.grading ? "继续自评" : "继续考试",
+      今日任务: "继续今日任务",
+      智能记忆: "继续学习",
+    }[s.mode] || "继续刷题"
+  );
+});
+const opening = ref(false);
+async function homeStart() {
+  if (opening.value || saving.value || !bank.value) return;
+  opening.value = true;
+  try {
+    if (session.value) return await continueSession();
+    if (!missing.value.length) {
+      if (!confirm("本轮已全部完成。保留历史和收藏，开始新一轮顺序刷题？"))
+        return;
+      await action("round");
+    }
+    await start("顺序练习", null, missing.value);
+  } catch (e) {
+    message(e.message);
+  } finally {
+    opening.value = false;
   }
 }
 function reset(type) {
@@ -1681,7 +1839,7 @@ async function sync(manual = true, force = false) {
     pending.value = await (await db).count("queue");
     if (stats.value.pulled) {
       if (playing.value) pendingRefresh.value = true;
-      else await reload();
+      else await reload(undefined, page.value !== 2);
       channel.postMessage("changed");
     }
     return true;
@@ -1743,13 +1901,13 @@ channel.onmessage = async ({ data }) => {
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => {
     if (playing.value) pendingRefresh.value = true;
-    else reload();
+    else reload(undefined, page.value === 0);
   }, 350);
 };
 onMounted(async () => {
   const d = await db;
   await readBinding();
-  await reload();
+  await reload(undefined, true);
   loaded.value = true;
   sync(false);
   window.addEventListener("focus", () => {
@@ -2139,11 +2297,14 @@ watch(frame, async (key) => {
           bank
           :items="bankOptions"
           :model-value="current"
-          @update:model-value="select(active.find((s) => s.b === $event))"
+          @update:model-value="chooseBank(active.find((s) => s.b === $event))"
         />
       </div>
       <template
-        v-if="(!bank && page !== 4 && page !== 1) || (page === 1 && !preview)"
+        v-if="
+          loaded &&
+          ((!bank && page !== 4 && page !== 1) || (page === 1 && !preview))
+        "
       >
         <section class="hero intro">
           <div>
@@ -2320,7 +2481,7 @@ watch(frame, async (key) => {
               class="solid"
               v-if="!s.archived && !s.deleted"
               @click="
-                select(s);
+                chooseBank(s);
                 go(0);
               "
             >
@@ -2348,7 +2509,7 @@ watch(frame, async (key) => {
             />
           </div></section
       ></template>
-      <template v-if="bank && page === 0">
+      <template v-if="loaded && bank && page === 0">
         <section class="hero">
           <div>
             <span class="tag"
@@ -2356,16 +2517,45 @@ watch(frame, async (key) => {
               {{ total - done }} 题</span
             >
             <h2>{{ name(bank) }}</h2>
-            <p>
-              今日已答 {{ metrics.today }} 道　·　客观题正确率
-              {{ metrics.accuracy }}
+            <template v-if="session && q">
+              <div class="study-mode">
+                {{ session.mode }} · {{ session.scope || q.c || "全部章节" }}
+              </div>
+              <p>
+                第 {{ session.i + 1 }} / {{ session.ids.length }} 题 ·
+                {{
+                  session.mode === "背题模式"
+                    ? "原题号 " + q.n
+                    : "已答 " + session.count + " 题"
+                }}<span v-if="session.count > session.subjective">
+                  · 正确率
+                  {{
+                    Math.round(
+                      (100 * session.hits) /
+                        (session.count - session.subjective),
+                    )
+                  }}%</span
+                >
+              </p>
+            </template>
+            <p v-else>
+              {{
+                missing.length
+                  ? "顺序练习 · " +
+                    (done ? "下一题 " + missing[0].n : "全部章节 · 全部题型")
+                  : "本轮已完成"
+              }}
             </p>
-            <button
-              class="primary"
-              @click="session ? go(2, true) : start('今日任务')"
-            >
-              {{ session ? "继续上次练习" : "开始今日任务" }}<ArrowRight />
-            </button>
+            <div class="row study-actions">
+              <button
+                class="primary"
+                :disabled="opening || saving"
+                @click="homeStart"
+              >
+                {{ homeLabel }}<ArrowRight />
+              </button>
+              <button class="outline" @click="go(2)">切换模式</button>
+            </div>
           </div>
           <div class="ring" :style="{ '--pct': percent + '%' }">
             <strong>{{ percent }}%</strong>
@@ -2387,7 +2577,15 @@ watch(frame, async (key) => {
       </template>
       <template v-if="bank && (page === 0 || (page === 2 && !playing))">
         <section v-if="page === 0">
-          <h3>今日学习</h3>
+          <div class="spread">
+            <h3>今日学习</h3>
+            <button @click="go(3)">查看学习统计<ChevronRight /></button>
+          </div>
+          <p>
+            今日已答 {{ metrics.today }} 道 · 客观题正确率
+            {{ metrics.accuracy }}
+          </p>
+          <button class="solid" @click="start('今日任务')">开始今日任务</button>
           <p>
             新题 {{ memory.today.fresh }}　复习 {{ memory.today.review }}　巩固
             {{ memory.today.repeat }}　连续学习 {{ memory.streak }} 天
@@ -2405,13 +2603,16 @@ watch(frame, async (key) => {
           </div>
         </section>
         <section v-if="tasks.length">
-          <h3>其他未完成练习</h3>
-          <button v-for="t in tasks" @click="resume(t)">
-            {{ t.mode }} · 已答 {{ t.count }} / {{ t.total }}　继续
-          </button>
+          <details class="manage paused-tasks">
+            <summary>其他未完成练习 · {{ tasks.length }}</summary>
+            <button v-for="t in tasks" @click="resume(t)">
+              {{ t.mode }} {{ t.scope }} · 已答 {{ t.count }} /
+              {{ t.total }}　继续
+            </button>
+          </details>
         </section>
         <section v-if="page === 2">
-          <button v-if="session" class="solid" @click="go(2, true)">
+          <button v-if="session" class="solid" @click="continueSession">
             继续上次练习
           </button>
           <h3>练习范围</h3>
@@ -2558,7 +2759,7 @@ watch(frame, async (key) => {
             :q="q"
             :state="state(q)"
             :revealed="revealed"
-            @reveal="revealed = true"
+            @reveal="revealAnswer"
             :mode="session.grading ? '考后自评' : session.mode"
             :saving="saving"
             :remaining="session.ids.length - session.i - 1"
@@ -2606,7 +2807,7 @@ watch(frame, async (key) => {
               rows="4"
               :disabled="shown"
               v-model="pick"
-              @change="persist"
+              @input="persist"
               placeholder="输入答案，多空用分号分隔"
             ></textarea>
             <small v-if="q.k === 1 && !shown"

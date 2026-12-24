@@ -119,7 +119,11 @@ try {
     await p.locator(".rail .forgotten").click();
     await p.getByText(/请解释概念 2/).waitFor();
     await p.reload();
-    await click("继续上次练习");
+    await p
+      .locator(".hero .primary, section > button.solid")
+      .filter({ hasText: /^继续/ })
+      .first()
+      .click();
     await p.getByText(/2 \/ 8/).waitFor();
     live = 1;
     await p.evaluate(async () => {
@@ -222,7 +226,11 @@ try {
     await p.waitForSelector("html.dark:not([data-theme-fx])");
     await motion.check();
     await click("首页");
-    await click("继续上次练习");
+    await p
+      .locator(".hero .primary, section > button.solid")
+      .filter({ hasText: /^继续/ })
+      .first()
+      .click();
     await p.getByText(/3 \/ 9/).waitFor();
     await p.locator(".front").click();
     await p.keyboard.press("1");
@@ -248,7 +256,11 @@ try {
     await p.waitForTimeout(150);
     assert.equal(prompts, 1);
     await p.goBack();
-    await click("继续上次练习");
+    await p
+      .locator(".hero .primary, section > button.solid")
+      .filter({ hasText: /^继续/ })
+      .first()
+      .click();
     assert.equal(prompts, 2);
     for (let i = 0; i < 6; i++) await click("已回忆，下一题");
     await click("交卷并自评");

@@ -32,13 +32,11 @@ try {
     i === 0 ? "ACD" : "A",
     "",
   ]);
-  await p
-    .locator("input[type=file]")
-    .setInputFiles({
-      name: "exercise.xlsx",
-      mimeType: "application/octet-stream",
-      buffer: Buffer.from(await workbook(["练习测试"], rows)),
-    });
+  await p.locator("input[type=file]").setInputFiles({
+    name: "exercise.xlsx",
+    mimeType: "application/octet-stream",
+    buffer: Buffer.from(await workbook(["练习测试"], rows)),
+  });
   await click("确认导入");
   await p.getByText("开始今日任务", { exact: true }).waitFor();
   await click("刷题");
@@ -55,7 +53,11 @@ try {
   assert.equal(await p.locator(".option.missed").count(), 1);
   if (process.env.SHOT) await p.screenshot({ path: "test-results/missed.png" });
   await p.reload();
-  await click("继续上次练习");
+  await p
+    .locator(".hero .primary, section > button.solid")
+    .filter({ hasText: /^继续/ })
+    .first()
+    .click();
   await p.locator(".missed").waitFor();
   await click("下一题");
   await p.locator(".option").first().click();
@@ -77,7 +79,11 @@ try {
   await p.locator("button[aria-label^=自动下一题延迟]").click();
   await click("0.3 秒");
   await click("首页");
-  await click("继续上次练习");
+  await p
+    .locator(".hero .primary, section > button.solid")
+    .filter({ hasText: /^继续/ })
+    .first()
+    .click();
   await p.evaluate(async () => {
     for (let i = 4; i < 104; i++) {
       document.querySelector(".option").click();

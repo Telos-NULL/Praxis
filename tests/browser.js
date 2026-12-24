@@ -130,7 +130,11 @@ try {
   await p.locator(".option").nth(1).click();
   await click("下一题");
   await p.reload();
-  await click("继续上次练习");
+  await p
+    .locator(".hero .primary, section > button.solid")
+    .filter({ hasText: /^继续/ })
+    .first()
+    .click();
   await p.getByText(/2 \/ 5/).waitFor();
   await click("结束练习");
   await p.getByText(/累计 1 次作答/).waitFor();
@@ -221,7 +225,11 @@ try {
   await sync();
   p = b;
   await sync();
-  await p.getByText(/智能记忆.*已答 1 \/ 6/).click();
+  await p
+    .locator(".hero .study-mode")
+    .filter({ hasText: "智能记忆" })
+    .waitFor();
+  await p.locator(".hero .primary").click();
   await p.getByText(/2 \/ 6/).waitFor();
   p = a;
   async function inspectCredentials() {

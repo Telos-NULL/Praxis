@@ -42,13 +42,11 @@ try {
     "A",
     "",
   ]);
-  await p
-    .locator("input[type=file]")
-    .setInputFiles({
-      name: "navigation.xlsx",
-      mimeType: "application/octet-stream",
-      buffer: Buffer.from(await workbook(["返回测试"], rows)),
-    });
+  await p.locator("input[type=file]").setInputFiles({
+    name: "navigation.xlsx",
+    mimeType: "application/octet-stream",
+    buffer: Buffer.from(await workbook(["返回测试"], rows)),
+  });
   const click = (t) => p.getByText(t, { exact: true }).first().click();
   await click("确认导入");
   await click("顺序练习");
@@ -80,7 +78,11 @@ try {
   await p.getByText(/101 \/ 101/).waitFor();
   assert.equal(await p.evaluate(() => history.length), initial);
   await p.goBack();
-  await click("继续上次练习");
+  await p
+    .locator(".hero .primary, section > button.solid")
+    .filter({ hasText: /^继续/ })
+    .first()
+    .click();
   await p.getByText(/101 \/ 101/).waitFor();
   await click("结束练习");
   await p.getByText(/累计 100 次作答/).waitFor();

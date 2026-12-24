@@ -79,7 +79,7 @@ try {
   assert.deepEqual(result, [2, 1, 1, 2, 2]);
   const click = (t) => p.getByText(t, { exact: true }).first().click();
   await p.reload();
-  await p.getByText(/顺序练习.*已答/).click();
+  await click("继续刷题");
   await p.getByText("test b", { exact: true }).waitFor();
   await p.locator(".option").first().click();
   await click("下一题");
@@ -114,7 +114,11 @@ try {
     );
   });
   await p.reload();
-  await click("继续上次练习");
+  await p
+    .locator(".hero .primary, section > button.solid")
+    .filter({ hasText: /^继续/ })
+    .first()
+    .click();
   await p.getByText("test d", { exact: true }).waitFor();
   await click("结束练习");
   await p
