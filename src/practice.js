@@ -61,7 +61,11 @@ export function remainingPosition(ids, task) {
   return ids.findIndex((id) => {
     const ordinal = (seen.get(id) || 0) + 1;
     seen.set(id, ordinal);
-    return (task.completed?.get(id) || 0) < ordinal && !task.deferred?.has(id);
+    return (
+      (task.completed?.get(id) || 0) < ordinal &&
+      !task.deferred?.has(id) &&
+      !task.papers?.has(id)
+    );
   });
 }
 export function dailyPool(rows, state, round, limit) {

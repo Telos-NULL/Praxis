@@ -121,6 +121,7 @@ export function project(events, map = new Map(), aliases = new Map()) {
         "task",
         "answer",
         "defer",
+        "examPick",
         "grading",
         "focus",
         "score",
@@ -137,7 +138,12 @@ export function project(events, map = new Map(), aliases = new Map()) {
     switch (e.type) {
       case "focus": {
         const t = s.tasks.get(e.session);
-        if (t && t.mode === "背题模式") t.cursor = e.cursor;
+        if (t) {
+          t.cursor = e.cursor;
+          t.cursorTime = e.time;
+          t.cursorOrdinal = e.ordinal || 0;
+          if (t.mode === "背题模式") (t.viewed ??= new Set()).add(e.cursor);
+        }
         break;
       }
       case "bank":
@@ -160,7 +166,13 @@ export function project(events, map = new Map(), aliases = new Map()) {
         break;
       case "task":
         if (e.epoch === s.epoch && !s.finished.has(e.id))
-          s.tasks.set(e.id, { ...e, i: 0, count: 0, hits: 0 });
+          s.tasks.set(e.id, {
+            ...e,
+            i: 0,
+            count: 0,
+            hits: 0,
+            viewed: e.firstViewed ? new Set([e.firstViewed]) : undefined,
+          });
         break;
       case "grading": {
         const task = s.tasks.get(e.session);
@@ -208,6 +220,11 @@ export function apply(s, e) {
   if ((e.epoch || "") !== s.epoch) return;
   if (!e.q) return;
   const id = s.aliases?.get(e.q) || e.q;
+  if (e.type === "examPick") {
+    const t = s.tasks.get(e.session);
+    if (t && !t.completed?.has(id)) (t.papers ??= new Map()).set(id, e.pick);
+    return;
+  }
   if (e.type === "defer") {
     const t = s.tasks.get(e.session);
     if (t && !t.completed?.has(id)) {
@@ -241,6 +258,18 @@ export function apply(s, e) {
     const task = s.tasks.get(e.session);
     if (task) {
       task.deferred?.delete(id);
+      task.papers?.delete(id);
+      const answers = (task.answers ??= new Map());
+      if (!answers.has(id)) answers.set(id, []);
+      answers
+        .get(id)
+        .push({
+          pick: e.pick,
+          rating: e.rating,
+          ok: e.ok,
+          multi: e.multi,
+          subjective: e.subjective,
+        });
       const completed = (task.completed ??= new Map());
       completed.set(id, (completed.get(id) || 0) + 1);
       if (e.insertAt != null) {
@@ -274,7 +303,7 @@ export async function readProjection(db) {
     cfg = tx.objectStore("settings"),
     idx = tx.objectStore("events").index("ordered");
   const gen = await cfg.get("generation");
-  let key = (await cfg.get("projection37")) && (await cfg.get("checkpointKey")),
+  let key = (await cfg.get("projection39")) && (await cfg.get("checkpointKey")),
     map = key ? await cfg.get("checkpoint") : new Map(),
     n = 0;
   while (true) {
@@ -322,7 +351,7 @@ export async function readProjection(db) {
   if (n >= 1000 || replay) {
     const save = db.transaction("settings", "readwrite");
     if ((await save.store.get("generation")) === gen) {
-      save.store.put(true, "projection37");
+      save.store.put(true, "projection39");
       save.store.put(key, "checkpointKey");
       save.store.put(map, "checkpoint");
     }

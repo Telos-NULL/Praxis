@@ -1,6 +1,7 @@
 <script setup>
 import Profile from "./Profile.vue";
 import CloudSettings from "./CloudSettings.vue";
+import AnswerCard from "./AnswerCard.vue";
 import PreferenceSettings from "./PreferenceSettings.vue";
 import DataManagement from "./DataManagement.vue";
 import AboutPraxis from "./AboutPraxis.vue";
@@ -429,7 +430,16 @@ async function select(s, preferred) {
         candidate.id === saved?.id
           ? saved
           : await d.get("settings", "draft/" + candidate.id);
-      const { completed, deferred, lastAnswer, inserts, ...task } = candidate;
+      const {
+        completed,
+        deferred,
+        lastAnswer,
+        inserts,
+        answers,
+        papers,
+        viewed,
+        ...task
+      } = candidate;
       saved = draft || { ...task, i: 0, result: null, pick: "" };
       if (
         candidate.mode === "背题模式" &&
@@ -466,8 +476,38 @@ async function select(s, preferred) {
           0,
           saved.ids.indexOf(s.aliases.get(previousId) || previousId),
         );
-      if (remote?.completed || remote?.deferred) {
-        const i = remainingPosition(saved.ids, remote);
+      // A focus event may precede the first answer, or refer to a repeated question.
+      const cursor =
+        remote?.cursorTime > (saved.savedAt || 0) &&
+        remote.cursorTime === remote.touched
+          ? remote.cursor
+          : null;
+      if (cursor) {
+        let ordinal = remote.cursorOrdinal || 0;
+        const index = saved.ids.findIndex(
+          (id) => id === (s.aliases.get(cursor) || cursor) && ordinal-- === 0,
+        );
+        if (index >= 0) {
+          saved.i = index;
+          saved.jumped = true;
+          saved.pick = "";
+          saved.result = null;
+        }
+      }
+      if (remote?.completed || remote?.deferred || remote?.papers) {
+        let i = remainingPosition(saved.ids, remote);
+
+        if (
+          !saved.grading &&
+          saved.i >= 0 &&
+          saved.ids[saved.i] &&
+          (cursor ||
+            (saved.jumped &&
+              previousId === saved.ids[saved.i] &&
+              (!remote.touched || remote.touched <= saved.savedAt)))
+        )
+          i = saved.i;
+        if (i < 0 && remote.papers?.size && !remote.grading) i = 0;
         const oral = saved.ids
           .map((id, j) => (remote.deferred?.has(id) ? j : -1))
           .filter((j) => j >= 0);
@@ -477,7 +517,9 @@ async function select(s, preferred) {
           remote.lastAnswer?.q === previousId &&
           (i < 0 || i === saved.i + 1);
         const grading =
-          saved.grading || remote.grading || (i < 0 && oral.length > 0);
+          saved.grading ||
+          remote.grading ||
+          (i < 0 && oral.length > 0 && !remote.papers?.size);
         saved.count = remote.count;
         saved.hits = remote.hits;
         saved.subjective = remote.subjective;
@@ -517,7 +559,7 @@ async function select(s, preferred) {
           saved.pick = remote.lastAnswer.pick;
         }
         saved.oral = oral;
-      } else if (previousId !== saved.ids[saved.i]) {
+      } else if (!cursor && previousId !== saved.ids[saved.i]) {
         saved.i = Math.max(0, saved.ids.indexOf(previousId));
         saved.pick = "";
         saved.result = null;
@@ -527,6 +569,14 @@ async function select(s, preferred) {
       revealed.value = !!saved.revealed && previousId === saved.ids[saved.i];
       pick.value = saved.pick || "";
       result.value = saved.result ?? null;
+      if (
+        !saved.grading &&
+        (saved.jumped || remote?.papers?.size || saved.drafts) &&
+        (saved.drafts?.[slot(saved.i).key] ||
+          slot(saved.i).a ||
+          slot(saved.i).paper != null)
+      )
+        restoreSlot(saved.i);
     }
   }
 }
@@ -562,7 +612,9 @@ async function commitEvent(e, position) {
     const t = owner.tasks.get(e.session);
     if (t) t.grading = true;
     tick.value++;
-  } else if (["answer", "star", "dismiss", "defer"].includes(e.type)) {
+  } else if (
+    ["answer", "star", "dismiss", "defer", "examPick"].includes(e.type)
+  ) {
     apply(owner, e);
     if (e.session) {
       owner.lastStudy = { id: e.session, time: e.time };
@@ -603,7 +655,9 @@ function canLeave(r) {
         s.grading
           ? "暂时离开考后自评？已完成的自评会保存。"
           : "暂时离开考试？已答 " +
-              s.count +
+              (s.count +
+                (taskNow()?.papers?.size || 0) +
+                (taskNow()?.deferred?.size || 0)) +
               " / " +
               s.ids.length +
               " 题，剩余 " +
@@ -976,6 +1030,7 @@ async function focusTask() {
     epoch: s.epoch,
     session: s.id,
     cursor: s.ids[s.i],
+    ordinal: ordinals.value[s.i],
   });
   await insert([e]);
   pending.value++;
@@ -984,7 +1039,10 @@ async function focusTask() {
   const t = owner.tasks.get(s.id);
   if (!t) return;
   t.touched = e.time;
-  if (s.mode === "背题模式") t.cursor = e.cursor;
+  t.cursor = e.cursor;
+  t.cursorTime = e.time;
+  t.cursorOrdinal = e.ordinal;
+  if (s.mode === "背题模式") (t.viewed ??= new Set()).add(e.cursor);
 }
 async function continueSession() {
   if (!session.value || playing.value) return;
@@ -1019,13 +1077,170 @@ const q = computed(() => lookup.value.get(session.value?.ids[session.value.i]));
 const exam = computed(
   () => session.value?.mode === "模拟考试" && !session.value.grading,
 );
+const examReport = shallowRef(),
+  reportIndex = ref(0);
+const taskNow = () => bank.value?.tasks.get(session.value?.id);
+const ordinals = computed(() => {
+  const seen = new Map();
+  return session.value.ids.map((id) => {
+    const n = seen.get(id) || 0;
+    seen.set(id, n + 1);
+    return n;
+  });
+});
+function slot(i) {
+  const s = session.value,
+    id = s.ids[i],
+    t = taskNow(),
+    ord = ordinals.value[i];
+  return {
+    id,
+    ord,
+    key: id + "/" + ord,
+    a: t?.answers?.get(id)?.[ord],
+    paper: t?.papers?.get(id),
+    deferred: t?.deferred?.has(id),
+  };
+}
+function slotDraft(i) {
+  const s = session.value;
+  return i === s.i
+    ? { pick: pick.value, revealed: revealed.value }
+    : s.drafts?.[slot(i).key];
+}
+function saveDraft() {
+  const s = session.value,
+    { key, a } = slot(s.i);
+  if (
+    !a &&
+    (pick.value || revealed.value) &&
+    !(exam.value && pick.value === slot(s.i).paper)
+  )
+    (s.drafts ??= {})[key] = slotDraft(s.i);
+  else if (s.drafts) delete s.drafts[key];
+}
+function restoreSlot(i) {
+  const s = session.value,
+    { key, a, paper } = slot(i);
+  s.i = i;
+  const d = s.drafts?.[key];
+  pick.value = a?.pick ?? d?.pick ?? paper ?? "";
+  revealed.value = !!d?.revealed;
+  result.value = a?.ok ?? null;
+}
+function pendingAt(i) {
+  const s = session.value,
+    t = taskNow();
+  if (s.mode === "背题模式") return i !== s.i && !t.viewed?.has(s.ids[i]);
+  const { a, paper, deferred } = slot(i);
+  return s.grading ? !!deferred : !a && paper == null && !deferred;
+}
+function nextOpen() {
+  const s = session.value;
+  for (let n = 1; n <= s.ids.length; n++) {
+    const i = (s.i + n) % s.ids.length;
+    if (pendingAt(i)) return i;
+  }
+  return -1;
+}
+const cards = computed(() => {
+  tick.value;
+  const s = session.value,
+    t = taskNow(),
+    back = s.mode === "背题模式";
+  let base = 0;
+  return s.ids.map((id, i) => {
+    const { ord, a, paper, deferred } = slot(i),
+      q = lookup.value.get(id),
+      d = slotDraft(i);
+    const group = ord
+      ? "巩固"
+      : s.mode === "今日任务"
+        ? base++ < s.freshCount
+          ? "新题"
+          : "复习"
+        : ["随机练习", "模拟考试"].includes(s.mode)
+          ? ""
+          : q?.c;
+    const marked = !!s.flags?.[id];
+    const status = back
+      ? t.viewed?.has(id) || i === s.i
+        ? "已查看"
+        : "未查看"
+      : exam.value
+        ? marked
+          ? "待检查"
+          : deferred
+            ? "待自评"
+            : paper != null || a
+              ? "已答"
+              : d?.pick
+                ? "草稿"
+                : "未答"
+        : a
+          ? a.subjective
+            ? ratings[a.rating]
+            : a.multi || (a.ok ? "正确" : "错误")
+          : deferred
+            ? "待自评"
+            : d?.pick || d?.revealed
+              ? "草稿"
+              : "未答";
+    return {
+      i,
+      group,
+      status,
+      star: !!state(q).star,
+      done: back ? status === "已查看" : !!a || paper != null || !!deferred,
+      wrong: !exam.value && a && !a.ok,
+      objective: !exam.value && a && !a.subjective,
+      right: !exam.value && a?.ok && !a.subjective,
+      disabled: s.grading && !deferred && !a,
+    };
+  });
+});
+async function jump(i) {
+  const s = session.value;
+  if (!s || saving.value || ending.value || i === s.i) return;
+  if (s.mode === "背题模式") (taskNow().viewed ??= new Set()).add(s.ids[s.i]);
+  saveDraft();
+  s.jumped = true;
+  restoreSlot(i);
+  await persist();
+  await focusTask();
+}
+function flag() {
+  const s = session.value;
+  (s.flags ??= {})[q.value.id] = !s.flags?.[q.value.id];
+  persist();
+}
+function requestFinish() {
+  const s = session.value;
+  if (!s || saving.value || ending.value) return;
+  const left = cards.value.filter((x) => !x.done).length;
+  if (s.grading && nextOpen() >= 0) return message("请先完成简答题自评");
+  if (
+    left &&
+    !s.grading &&
+    !confirm(
+      "还有 " +
+        left +
+        " 题未完成。确定" +
+        (exam.value ? "交卷" : "结束练习") +
+        "？取消可继续作答。",
+    )
+  )
+    return;
+  endExam();
+}
 async function examRecall() {
   const s = session.value;
-  if (saving.value || !exam.value || q.value.k !== 4) return;
+  if (saving.value || ending.value || !exam.value || q.value.k !== 4) return;
   saving.value = true;
   try {
-    await action("defer", { session: s.id, q: q.value.id, position: s.i });
-    (s.oral ??= []).push(s.i);
+    if (!slot(s.i).deferred)
+      await action("defer", { session: s.id, q: q.value.id, position: s.i });
+    if (!s.oral?.includes(s.i)) (s.oral ??= []).push(s.i);
     await next();
   } finally {
     saving.value = false;
@@ -1034,9 +1249,55 @@ async function examRecall() {
 const ending = ref(false);
 async function endExam() {
   if (ending.value || settling) return;
+  if (sheet.value === "card") {
+    dismissSheet(endExam);
+    return;
+  }
   ending.value = true;
   try {
     const s = session.value;
+    if (exam.value) {
+      const t = taskNow(),
+        batch = [];
+      for (const [i, id] of s.ids.entries()) {
+        const pick = t.papers?.get(id);
+        if (pick == null || t.completed?.has(id)) continue;
+        const x = lookup.value.get(id),
+          ok = correct(x, pick);
+        batch.push(
+          event(current.value, "answer", {
+            epoch: s.epoch,
+            round: s.round,
+            ordinal: 0,
+            q: id,
+            session: s.id,
+            mode: s.mode,
+            position: i,
+            pick,
+            ok,
+            rating: ok ? "known" : "forgotten",
+            day: dayKey(Date.now()),
+            reviewPolicy: 1,
+            subjective: false,
+            multi: x.k === 1 ? marking(x.a, pick).category : undefined,
+          }),
+        );
+      }
+      if (batch.length) {
+        await insert(batch);
+        for (const e of batch) apply(bank.value, e);
+        pending.value += batch.length;
+        changed();
+        tick.value++;
+        s.hits = t.hits;
+        s.count = t.count;
+      }
+    }
+    if (s.mode === "模拟考试" && !s.grading) {
+      s.oral = s.ids.flatMap((id, i) =>
+        taskNow().deferred?.has(id) ? [i] : [],
+      );
+    }
     if (s?.oral?.length && !s.grading) {
       await action("grading", { session: s.id });
       s.grading = true;
@@ -1085,6 +1346,7 @@ async function savePosition() {
   const s = session.value,
     b = current.value;
   if (!s || settling) return;
+  saveDraft();
   const position = snapshotPosition(s);
   localStorage[bankKey] = b;
   const d = await db,
@@ -1158,6 +1420,10 @@ async function start(mode, one, custom) {
     epoch: bank.value.epoch,
     round: bank.value.round,
     mode,
+    freshCount:
+      mode === "今日任务"
+        ? pool.filter((x) => !state(x).count).length
+        : undefined,
     range:
       page.value === 2 && !custom && !one
         ? [chapter.value, kind.value, query.value]
@@ -1193,10 +1459,12 @@ async function start(mode, one, custom) {
       ...task,
       parts,
       total: list.length,
+      firstViewed: mode === "背题模式" ? list[0] : undefined,
     });
     e.id = task.id;
     await insert([e]);
     bank.value.tasks.set(e.id, e);
+    if (mode === "背题模式") e.viewed = new Set([list[0]]);
     bank.value.lastStudy = { id: e.id, time: e.time };
     pending.value++;
     changed();
@@ -1207,7 +1475,7 @@ async function start(mode, one, custom) {
   await persist();
 }
 function choose(letter) {
-  if (shown.value || saving.value || !playing.value) return;
+  if (shown.value || saving.value || ending.value || !playing.value) return;
   pick.value =
     q.value.k === 1
       ? pick.value.includes(letter)
@@ -1242,6 +1510,12 @@ async function submit(rating) {
       : null;
   saving.value = true;
   try {
+    if (exam.value) {
+      await action("examPick", { session: s.id, q: x.id, pick: pick.value });
+      if (s.drafts) delete s.drafts[slot(s.i).key];
+      await next();
+      return;
+    }
     const count = s.count + 1,
       hits = s.hits + Number(!subjective && ok),
       selfCount = (s.subjective || 0) + Number(subjective);
@@ -1286,7 +1560,7 @@ async function submit(rating) {
     if (insertAt !== null) s.ids.splice(insertAt, 0, x.id);
     Object.assign(s, { count, hits, subjective: selfCount });
     result.value = ok;
-    if (exam.value || subjective) await next();
+    if (subjective) await next();
     else if (ok) scheduleNext();
     else if (practice.value.align)
       nextTick(() =>
@@ -1305,29 +1579,21 @@ async function next() {
   stopAuto();
   if (!session.value || (!exam.value && !shown.value && q.value?.k !== 4))
     return;
-  if (session.value.grading) {
-    if (!session.value.oral.length) return finish();
-    session.value.i = session.value.oral.shift();
-    pick.value = "";
-    result.value = null;
-    return persist();
+  const s = session.value;
+  if (s.mode === "背题模式") (taskNow().viewed ??= new Set()).add(s.ids[s.i]);
+  const i = nextOpen();
+  if (i < 0) {
+    if (exam.value && taskNow().papers?.size) {
+      await persist();
+      showSheet("card");
+      return;
+    }
+    return endExam();
   }
-  if (session.value.i + 1 >= session.value.ids.length) return endExam();
-  session.value.i++;
-  const t = bank.value.tasks.get(session.value.id);
-  if (
-    t?.completed &&
-    t.completed.has(session.value.ids[session.value.i]) &&
-    t.count > session.value.i
-  ) {
-    const i = remainingPosition(session.value.ids, t);
-    if (i < 0) return endExam();
-    session.value.i = i;
-  }
-  result.value = null;
-  pick.value = "";
+  restoreSlot(i);
+  if (s.grading) s.oral = s.oral.filter((j) => j !== i);
   await persist();
-  if (session.value?.mode === "背题模式") await focusTask();
+  if (s.mode === "背题模式") await focusTask();
 }
 let settling = false;
 async function finish() {
@@ -1349,11 +1615,28 @@ async function finish() {
         total: Math.max(s.count, s.ids.length),
         subjective: s.subjective || 0,
       });
+    if (s.mode === "模拟考试") {
+      s.grading = true;
+      examReport.value = cards.value.map((r) => {
+        const { a, id } = slot(r.i),
+          x = lookup.value.get(id);
+        return {
+          ...r,
+          disabled: false,
+          question: x.t,
+          pick: a?.pick,
+          answer: x.k === 2 ? x.o[ABC.indexOf(x.a)] : x.a,
+          explanation: x.x,
+        };
+      });
+      reportIndex.value = 0;
+    }
     bank.value.tasks.delete(s.id);
     session.value = null;
     result.value = null;
     pick.value = "";
     go(3, false, true);
+    if (s.mode === "模拟考试") nextTick(() => showSheet("report"));
     if (pendingRefresh.value) await reload();
     if (config.value.auto) sync(false);
   } finally {
@@ -2320,7 +2603,14 @@ watch(frame, async (key) => {
         v-if="sheet"
         ref="sheetDialog"
         class="bind-dialog tool-sheet"
-        :aria-label="sheet === 'library' ? '公共题库' : '仓库转移'"
+        :class="{ 'card-drawer': ['card', 'report'].includes(sheet) }"
+        :aria-label="
+          ['card', 'report'].includes(sheet)
+            ? '答题卡'
+            : sheet === 'library'
+              ? '公共题库'
+              : '仓库转移'
+        "
         @cancel.prevent="dismissSheet()"
         @click="outsideSheet"
       >
@@ -2329,8 +2619,28 @@ watch(frame, async (key) => {
           @pointerdown="gripStart"
           @pointerup="gripEnd"
         ></div>
+        <AnswerCard
+          v-if="sheet === 'report' && examReport"
+          :rows="examReport"
+          :current="reportIndex"
+          mode="考试结果"
+          :report="true"
+          @close="dismissSheet()"
+          @jump="(i) => (reportIndex = i)"
+        />
+        <AnswerCard
+          v-else-if="sheet === 'card' && session"
+          :rows="cards"
+          :current="session.i"
+          :mode="session.mode"
+          :exam="exam"
+          :grading="session.grading"
+          @close="dismissSheet()"
+          @jump="(i) => dismissSheet(() => jump(i))"
+          @submit="dismissSheet(requestFinish)"
+        />
         <BankLibrary
-          v-if="sheet === 'library'"
+          v-else-if="sheet === 'library'"
           :active="active"
           :online="online"
           @close="dismissSheet()"
@@ -2851,7 +3161,18 @@ watch(frame, async (key) => {
             <small
               >{{ session.mode }}　{{ session.i + 1 }} /
               {{ session.ids.length }}　{{ exam ? left + " 秒" : "" }}</small
-            ><button
+            ><button :disabled="saving || ending" @click="showSheet('card')">
+              答题卡
+            </button>
+            <button
+              v-if="exam"
+              @click="flag"
+              :aria-pressed="!!session.flags?.[q.id]"
+            >
+              {{ session.flags?.[q.id] ? "已标记" : "待检查" }}
+            </button>
+            <button
+              v-else
               @click="
                 action('star', {
                   q: q.id,
@@ -2879,16 +3200,27 @@ watch(frame, async (key) => {
             <h2 class="stem">{{ q.t }}</h2>
             <p>请先回忆答案，交卷后逐题查看参考答案并自评。</p>
             <div class="spread">
-              <button :disabled="saving || ending" @click="endExam">
+              <button :disabled="saving || ending" @click="requestFinish">
                 提前交卷</button
               ><button class="solid" @click="examRecall">
                 {{
-                  session.i + 1 === session.ids.length
+                  session.i + 1 === session.ids.length &&
+                  !taskNow().papers?.size &&
+                  !session.jumped
                     ? "交卷并自评"
                     : "已回忆，下一题"
                 }}
               </button>
             </div>
+          </div>
+          <div v-else-if="q.k === 4 && result !== null">
+            <h2 class="stem">{{ q.t }}</h2>
+            <aside>
+              自评　{{ pick }}
+              <p>参考答案　{{ answer }}</p>
+              <p>{{ q.x }}</p>
+            </aside>
+            <button class="solid" @click="next">下一题</button>
           </div>
           <Recall
             v-else-if="q.k === 4"
@@ -2902,7 +3234,7 @@ watch(frame, async (key) => {
             :remaining="session.ids.length - session.i - 1"
             @next="next"
             @rate="submit"
-            @finish="finish"
+            @finish="requestFinish"
           />
           <template v-else>
             <h2 class="stem">{{ q.t }}</h2>
@@ -2965,7 +3297,7 @@ watch(frame, async (key) => {
               <p>{{ q.x }}</p>
             </aside>
             <div class="spread">
-              <button :disabled="saving || ending" @click="endExam">
+              <button :disabled="saving || ending" @click="requestFinish">
                 {{ exam ? "交卷" : "结束练习" }}
               </button>
               <button
@@ -2976,7 +3308,12 @@ watch(frame, async (key) => {
               >
                 提交答案</button
               ><button class="solid" v-else :disabled="saving" @click="next">
-                {{ session.i + 1 === session.ids.length ? "完成练习" : "下一题"
+                {{
+                  session.count >= session.ids.length ||
+                  (session.mode === "背题模式" &&
+                    session.i + 1 === session.ids.length)
+                    ? "完成练习"
+                    : "下一题"
                 }}<ArrowRight />
               </button></div
           ></template>
@@ -3409,6 +3746,16 @@ watch(frame, async (key) => {
             @restore="readFile($event, restore)"
             @transfer="showSheet('transfer')"
           />
+          <h2>反馈与交流</h2>
+          <section class="contribute">
+            <p>欢迎提出建议、反馈使用中遇到的问题，或分享你整理的题库。</p>
+            <a
+              href="https://github.com/Telos-NULL/Praxis/issues"
+              target="_blank"
+              rel="noopener noreferrer"
+              >前往 GitHub Issues <ArrowRight
+            /></a>
+          </section>
           <AboutPraxis
             :version="version"
             :online="onlineRelease"

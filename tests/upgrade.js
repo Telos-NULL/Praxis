@@ -235,6 +235,7 @@ try {
     await p.locator(".front").click();
     await p.keyboard.press("1");
     await p.getByText(/请解释概念 4/).waitFor();
+    p.once("dialog", (d) => d.accept());
     await click("结束练习");
     await p.getByText(/累计 3 次作答/).waitFor();
     await p.getByText("学习记录", { exact: true }).first().click();

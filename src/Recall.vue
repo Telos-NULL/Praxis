@@ -36,6 +36,7 @@ function rate(key) {
 }
 function keydown(e) {
   if (
+    document.querySelector("dialog[open]") ||
     e.repeat ||
     e.altKey ||
     e.metaKey ||

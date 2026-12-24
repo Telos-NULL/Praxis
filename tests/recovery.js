@@ -120,6 +120,7 @@ try {
     .first()
     .click();
   await p.getByText("test d", { exact: true }).waitFor();
+  p.once("dialog", (d) => d.accept());
   await click("结束练习");
   await p
     .getByText(/未刷\s*2/)

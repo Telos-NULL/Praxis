@@ -202,6 +202,7 @@ try {
     .first()
     .click();
   await p.getByText(/2 \/ 5/).waitFor();
+  p.once("dialog", (d) => d.accept());
   await click("结束练习");
   await p.getByText(/累计 1 次作答/).waitFor();
   await interrupted("write");
@@ -243,6 +244,7 @@ try {
   assert.ok(await p.evaluate(() => document.body.scrollWidth <= innerWidth));
   await click("顺序练习");
   await p.locator(".option").first().click();
+  p.once("dialog", (d) => d.accept());
   await click("结束练习");
   await p.getByText(/累计 2 次作答/).waitFor();
   await sync();

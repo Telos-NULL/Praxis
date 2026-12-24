@@ -84,6 +84,7 @@ try {
     .first()
     .click();
   await p.getByText(/101 \/ 101/).waitFor();
+  p.once("dialog", (d) => d.accept());
   await click("结束练习");
   await p.getByText(/累计 100 次作答/).waitFor();
   await p.goBack();

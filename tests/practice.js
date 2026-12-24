@@ -95,6 +95,7 @@ try {
       }
     }
   });
+  p.once("dialog", (d) => d.accept());
   await click("结束练习");
   await p.getByText(/累计 103 次作答/).waitFor();
   assert.match(await p.locator("main").innerText(), /未刷\s*2\s*错题/);
