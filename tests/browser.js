@@ -1,0 +1,127 @@
+import { chromium } from "@playwright/test";
+import { preview } from "vite";
+import { workbook } from "../src/book.js";
+import { rows } from "./core.test.js";
+import assert from "node:assert/strict";
+const server = await preview({ preview: { host: "127.0.0.1", port: 23519 } });
+const browser = await chromium.launch({ channel: "msedge" });
+const files = new Map();
+let seq = 0,
+  p,
+  conflict = true;
+async function open(width) {
+  const ctx = await browser.newContext({
+    viewport: { width, height: 850 },
+    serviceWorkers: "block",
+  });
+  await ctx.route(/https:\/\/(api.github.com|gitee.com)\//, async (r) => {
+    const req = r.request(),
+      key = new URL(req.url()).pathname.split("/contents/")[1];
+    let status = 200,
+      json = { id: 12, private: true, default_branch: "main" };
+    if (key) {
+      const old = files.get(key);
+      if (req.method() === "GET") {
+        if (old) json = old;
+        else status = 404;
+      } else {
+        const b = req.postDataJSON();
+        if (key.endsWith("manifest.json") && conflict) {
+          conflict = false;
+          status = 409;
+        } else if (b.sha !== old?.sha) status = 409;
+        else {
+          const f = { sha: String(++seq), content: b.content, type: "file" };
+          files.set(key, f);
+          json = { content: f };
+        }
+      }
+    }
+    await r.fulfill({ status, json });
+  });
+  const a = await ctx.newPage();
+  a.setDefaultTimeout(3500);
+  a.on("pageerror", (e) => console.error(e.message));
+  a.on("console", (m) => {
+    if (m.type() === "error") console.log(m.text().slice(0, 100));
+  });
+  await a.goto(server.resolvedUrls.local[0]);
+  await a.waitForSelector("h1");
+  return a;
+}
+const click = (t) => p.getByText(t, { exact: true }).first().click();
+async function sync() {
+  await click("我的");
+  await p
+    .locator(".form input")
+    .nth(0)
+    .fill(
+      "https://" + (process.env.GITEE ? "gitee" : "github") + ".com/test/data",
+    );
+  await p
+    .locator(".form input")
+    .nth(2)
+    .fill(process.env.GITEE ? "test" : "github_pat_test");
+  await click("立即同步");
+  await p.getByText(/请求 \d+ 次/).waitFor();
+  await p.waitForFunction(
+    () =>
+      document.body.innerText.includes("立即同步") &&
+      document.body.innerText.includes("已同步"),
+  );
+  await click("首页");
+}
+try {
+  const a = (p = await open(1180));
+  if (process.env.SHOT) await p.screenshot({ path: "test-results/home.png" });
+  await p
+    .locator("input[type=file]")
+    .setInputFiles({
+      name: "test.xlsx",
+      mimeType: "application/octet-stream",
+      buffer: Buffer.from(await workbook(["综合测试"], rows)),
+    });
+  await click("确认导入");
+  await click("顺序练习");
+  await p.locator(".option").nth(1).click();
+  await click("下一题");
+  await p.reload();
+  await click("继续上次练习");
+  await p.getByText(/2 \/ 5/).waitFor();
+  await click("结束练习");
+  await p.getByText(/累计 1 次作答/).waitFor();
+  await sync();
+  console.log("uploaded", files.size);
+  const b = (p = await open(390));
+  await sync();
+  await p.getByText("综合测试", { exact: true }).last().waitFor();
+  assert.ok(await p.evaluate(() => document.body.scrollWidth <= innerWidth));
+  await click("顺序练习");
+  await p.locator(".option").first().click();
+  await click("结束练习");
+  await p.getByText(/累计 2 次作答/).waitFor();
+  await sync();
+  p = a;
+  await sync();
+  await click("统计");
+  await p.getByText(/累计 2 次作答/).waitFor();
+  assert.equal(conflict, false);
+  await click("我的");
+  const download = p.waitForEvent("download");
+  await click("导出完整备份");
+  const path = await (await download).path();
+  p = await open(390);
+  p.on("dialog", (d) => d.accept());
+  await click("我的");
+  await p.locator("input[type=file]").setInputFiles(path);
+  await p.getByText("已恢复备份").waitFor();
+  await click("统计");
+  await p.getByText(/累计 2 次作答/).waitFor();
+  console.log("browser sync and backup ok");
+} catch (e) {
+  console.log((await p.locator("body").innerText()).slice(-450));
+  throw e;
+} finally {
+  await browser.close();
+  await server.close();
+}

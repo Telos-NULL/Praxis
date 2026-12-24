@@ -1,0 +1,40 @@
+import { defineConfig } from "vite";
+import vue from "@vitejs/plugin-vue";
+import { VitePWA } from "vite-plugin-pwa";
+import { execFileSync } from "node:child_process";
+function revision() {
+  try {
+    return (
+      process.env.GITHUB_SHA ||
+      execFileSync("git", ["rev-parse", "HEAD"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      })
+    ).slice(0, 7);
+  } catch {
+    return "local";
+  }
+}
+export default defineConfig({
+  define: { __REVISION__: JSON.stringify(revision()) },
+  base: process.env.GITHUB_REPOSITORY
+    ? "/" + process.env.GITHUB_REPOSITORY.split("/")[1] + "/"
+    : "/",
+  plugins: [
+    vue(),
+    VitePWA({
+      injectRegister: "auto",
+      manifest: {
+        name: "刷题吧",
+        lang: "zh-CN",
+        short_name: "刷题吧",
+        theme_color: "#113f39",
+        icons: [{ src: "icon.svg", sizes: "any", type: "image/svg+xml" }],
+      },
+      workbox: {
+        cleanupOutdatedCaches: true,
+        globPatterns: ["**/*.{js,css,html,svg,webmanifest,xlsx}"],
+      },
+    }),
+  ],
+});

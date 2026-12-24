@@ -1,0 +1,1214 @@
+<script setup>
+import { ref, shallowRef, computed, onMounted, watch } from "vue";
+import {
+  House,
+  Library,
+  BookOpen,
+  ChartColumn,
+  UserRound,
+  Cloud,
+  ArrowRight,
+  Shuffle,
+  Star,
+  CalendarDays,
+  GraduationCap,
+  Target,
+  CircleAlert,
+  FileSpreadsheet,
+  Moon,
+  Sun,
+  Plus,
+  ChevronRight,
+  X,
+  Check,
+  History,
+  Layers,
+} from "@lucide/vue";
+import {
+  database,
+  event,
+  insert,
+  project,
+  apply,
+  loadParts,
+  uid,
+} from "./data.js";
+import { correct } from "./import.js";
+import { kinds, ABC, fields } from "./book.js";
+import { seal, unlock } from "./vault.js";
+const nav = ["首页", "题库", "刷题", "统计", "我的"],
+  icons = [House, Library, BookOpen, ChartColumn, UserRound];
+const page = ref(0),
+  dark = ref(localStorage.dark === "true"),
+  notice = ref(""),
+  busy = ref(""),
+  catalog = shallowRef([]),
+  current = ref(localStorage.bank || ""),
+  questions = shallowRef([]),
+  tick = ref(0),
+  preview = shallowRef(),
+  idx = ref(0),
+  target = ref(""),
+  strategy = ref("新建"),
+  query = ref(""),
+  offset = ref(0),
+  chapter = ref(""),
+  kind = ref(""),
+  limit = ref(25),
+  minutes = ref(30),
+  session = ref(),
+  pick = ref(""),
+  result = ref(null),
+  now = ref(Date.now()),
+  plan = ref({}),
+  syncing = ref(""),
+  syncStatus = ref("本地保存"),
+  pending = ref(0),
+  token = ref(""),
+  pass = ref(""),
+  vault = ref(),
+  config = ref({ url: "", branch: "", auto: false }),
+  stats = ref(),
+  pendingRefresh = ref(false);
+const db = database,
+  channel = new BroadcastChannel("shuatiba-updates");
+
+const bank = computed(() => catalog.value.find((s) => s.b === current.value)),
+  active = computed(() =>
+    catalog.value.filter((s) => !s.deleted && !s.archived),
+  ),
+  name = (s) => s?.bank.meta[0] || "我的题库";
+
+const state = (q) => {
+  tick.value;
+  return bank.value?.states.get(q.id) || {};
+};
+const total = computed(() => questions.value.length),
+  done = computed(
+    () =>
+      questions.value.filter((q) => state(q).round === bank.value.round).length,
+  ),
+  percent = computed(() => Math.round((100 * done.value) / (total.value || 1)));
+const scores = computed(() => {
+  tick.value;
+  return bank.value?.scores.slice(-30).reverse();
+});
+const history = computed(() => {
+  tick.value;
+  return bank.value?.history || [];
+});
+const metrics = computed(() => {
+  tick.value;
+  const h = bank.value;
+  return {
+    today: h?.days[new Date(now.value).toDateString()] || 0,
+    accuracy: h?.attempts
+      ? Math.round((100 * h.right) / h.attempts) + "%"
+      : "—",
+    wrong: questions.value.filter((q) => state(q).wrong).length,
+    due: questions.value.filter((q) => state(q).due <= now.value).length,
+    stars: questions.value.filter((q) => state(q).star).length,
+  };
+});
+const daily = computed(() =>
+  bank.value?.plan.date
+    ? Math.ceil(
+        (total.value - done.value) /
+          Math.max(
+            1,
+            Math.ceil(
+              (new Date(bank.value.plan.date + "T23:59:59") - now.value) /
+                86400000,
+            ),
+          ),
+      )
+    : bank.value?.plan.daily || 30,
+);
+const chapters = computed(() => [...new Set(questions.value.map((q) => q.c))]);
+const filtered = computed(() =>
+  questions.value.filter(
+    (q) =>
+      (!chapter.value || q.c === chapter.value) &&
+      (kind.value === "" || q.k === kind.value) &&
+      (!query.value ||
+        [q.n, q.t, q.tags, ...q.o].join(" ").includes(query.value)),
+  ),
+);
+watch([query, chapter, kind], () => (offset.value = 0));
+function message(t) {
+  notice.value = t;
+  setTimeout(() => {
+    if (notice.value === t) notice.value = "";
+  }, 5500);
+}
+let cancelJob;
+function job(op, args = {}, progress = () => {}) {
+  return new Promise((resolve, reject) => {
+    const w = new Worker(new URL("./worker.js", import.meta.url), {
+      type: "module",
+    });
+    if (op === "parse")
+      cancelJob = () => {
+        w.terminate();
+        reject(Error("已取消导入"));
+      };
+    w.onmessage = ({ data }) => {
+      if (data.step) return progress(data.step);
+      w.terminate();
+      data.error ? reject(Error(data.error)) : resolve(data.result);
+    };
+    w.onerror = (e) => {
+      w.terminate();
+      reject(Error(e.message || "后台任务异常"));
+    };
+    w.postMessage({ op, ...args });
+  });
+}
+async function safe(label, fn) {
+  if (busy.value) return;
+  busy.value = label;
+  try {
+    await fn();
+  } catch (e) {
+    message(e.message);
+  } finally {
+    busy.value = "";
+    cancelJob = null;
+  }
+}
+async function reload(id = current.value) {
+  const d = await db;
+  catalog.value = await job("project");
+  await select(active.value.find((s) => s.b === id) || active.value[0]);
+  pending.value = await d.count("queue");
+  pendingRefresh.value = false;
+}
+async function select(s) {
+  current.value = localStorage.bank = s?.b || "";
+  questions.value = s ? await loadParts(s.bank.parts) : [];
+  plan.value = { ...s?.plan };
+  query.value = chapter.value = kind.value = "";
+  session.value = null;
+  pick.value = "";
+  result.value = null;
+  if (s) {
+    const saved = await (await db).get("settings", "session/" + s.b);
+    if (
+      saved?.version === s.bank.id &&
+      saved.epoch === s.epoch &&
+      saved.round === s.round &&
+      !s.scores.some((x) => x.session === saved.id)
+    ) {
+      saved.ids = await (await db).get("settings", "list/" + saved.id);
+      if (!saved.ids) return;
+      const remote = s.tasks.get(saved.id);
+      if (
+        remote &&
+        remote.i > saved.i + Number(saved.result !== null) &&
+        remote.i < saved.ids.length
+      )
+        Object.assign(saved, {
+          i: remote.i,
+          count: remote.count,
+          hits: remote.hits,
+          result: null,
+          pick: "",
+        });
+      session.value = saved;
+      pick.value = saved.pick || "";
+      result.value = saved.result ?? null;
+    }
+  }
+}
+function changed() {
+  channel.postMessage("changed");
+  if (config.value.auto && pending.value >= 30) sync(false);
+}
+async function record(e) {
+  await insert([e]);
+  pending.value++;
+  changed();
+  if (e.type === "score") {
+    bank.value.scores.push(e);
+    tick.value++;
+  } else if (["answer", "star", "dismiss"].includes(e.type)) {
+    apply(bank.value, e);
+    tick.value++;
+  } else await reload();
+}
+function action(type, data = {}, s = bank.value) {
+  return record(event(s.b, type, { epoch: s.epoch, ...data }));
+}
+function go(i) {
+  if (i === 0) {
+    chapter.value = kind.value = query.value = "";
+  }
+  page.value = i;
+  preview.value = null;
+  window.scrollTo(0, 0);
+  if (i !== 2 && pendingRefresh.value) reload();
+}
+function download(blob, file) {
+  const a = document.createElement("a");
+  a.download = file;
+  a.href = URL.createObjectURL(blob instanceof Blob ? blob : new Blob([blob]));
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+}
+function readFile(e, fn) {
+  const f = e.target.files[0];
+  e.target.value = "";
+  if (f) fn(f);
+}
+function openFile(file) {
+  safe("正在校验题库", async () => {
+    const p = await job("parse", { file });
+    target.value =
+      active.value.find((s) =>
+        p.meta[7] ? s.b === p.meta[7] : name(s) === p.meta[0],
+      )?.b || "";
+    strategy.value = target.value ? "更新" : "新建";
+    idx.value = 0;
+    preview.value = p;
+    page.value = 1;
+  });
+}
+function report() {
+  safe("正在生成报告", async () =>
+    download(
+      await job("export", {
+        meta: preview.value.meta,
+        rows: preview.value.rows,
+      }),
+      "题库错误报告.xlsx",
+    ),
+  );
+}
+function exportBook(s) {
+  safe("生成 Excel", async () =>
+    download(
+      await job("export", {
+        meta: s.bank.meta,
+        qs: await loadParts(s.bank.parts),
+      }),
+      name(s) + ".xlsx",
+    ),
+  );
+}
+async function saveBook(meta, qs, b = uid(), parent = "") {
+  meta = [...meta];
+  meta[7] = b;
+  const parts = await job("save", { qs });
+  await insert([event(b, "bank", { meta, parts, parent, count: qs.length })]);
+  await reload(b);
+  changed();
+  go(0);
+  message("已保存 " + qs.length + " 道题");
+}
+function commit() {
+  safe("正在分片保存", async () => {
+    let { qs, meta } = preview.value;
+    if (strategy.value === "新建") return saveBook(meta, qs);
+    const s = active.value.find((x) => x.b === target.value);
+    if (!s) throw Error("请选择目标题库");
+    const old = await loadParts(s.bank.parts),
+      map = new Map(old.map((q) => [q.id, q])),
+      matches = new Map(),
+      used = new Set();
+    for (const q of old) {
+      const key = JSON.stringify([q.t, q.o]);
+      matches.set(key, matches.has(key) ? null : q);
+    }
+    let modified = 0,
+      added = 0;
+    const next = qs.map((q) => {
+      const prev = map.get(q.id) || matches.get(JSON.stringify([q.t, q.o]));
+      if (!prev) {
+        added++;
+        return q;
+      }
+      if (used.has(prev.id))
+        throw Error("多行匹配到同一道旧题，请检查重复题目");
+      used.add(prev.id);
+      if (strategy.value === "追加") return prev;
+      if (
+        prev.a !== q.a ||
+        prev.t !== q.t ||
+        JSON.stringify(prev.o) !== JSON.stringify(q.o) ||
+        prev.k !== q.k
+      ) {
+        modified++;
+        return { ...q, id: uid() };
+      }
+      return { ...q, id: prev.id };
+    });
+    const keep =
+      strategy.value === "完整替换" ? [] : old.filter((q) => !used.has(q.id));
+    if (
+      !confirm(
+        "新增 " +
+          added +
+          " 题，修改后重新学习 " +
+          modified +
+          " 题，移除 " +
+          (old.length - used.size - keep.length) +
+          " 题。确认保存？",
+      )
+    )
+      return;
+    await saveBook(
+      strategy.value === "追加" ? s.bank.meta : meta,
+      [...next, ...keep],
+      s.b,
+      s.bank.id,
+    );
+  });
+}
+function backup() {
+  safe("生成完整备份", async () =>
+    download(await job("backup"), "刷题吧-" + Date.now() + ".json.gz"),
+  );
+}
+function restore(file) {
+  if (confirm("把备份题库和记录合并到本机？"))
+    safe("校验备份", async () => {
+      await job("restore", { file });
+      await reload();
+      changed();
+      message("已恢复备份");
+    });
+}
+
+const tasks = computed(() => {
+  tick.value;
+  return [...(bank.value?.tasks.values() || [])].filter(
+    (t) =>
+      t.version === bank.value.bank.id &&
+      t.round === bank.value.round &&
+      t.id !== session.value?.id &&
+      t.i < t.total,
+  );
+});
+async function resume(task) {
+  if (session.value && !confirm("切换到这份练习？")) return;
+  const ids = await loadParts(task.parts);
+  session.value = { ...task, ids };
+  await (await db).put("settings", ids, "list/" + task.id);
+  pick.value = "";
+  result.value = null;
+  go(2);
+  await persist();
+}
+const modes = [
+  "顺序练习",
+  "随机练习",
+  "未刷练习",
+  "错题训练",
+  "收藏练习",
+  "到期复习",
+  "背题模式",
+  "模拟考试",
+];
+const symbols = [
+  BookOpen,
+  Shuffle,
+  Layers,
+  CircleAlert,
+  Star,
+  CalendarDays,
+  Target,
+  GraduationCap,
+];
+const lookup = computed(() => new Map(questions.value.map((q) => [q.id, q])));
+const q = computed(() => lookup.value.get(session.value?.ids[session.value.i]));
+const exam = computed(() => session.value?.mode === "模拟考试");
+const shown = computed(
+  () => result.value !== null || session.value?.mode === "背题模式",
+);
+const answer = computed(() =>
+  q.value?.k === 2 ? q.value.o[ABC.indexOf(q.value.a)] : q.value?.a,
+);
+const left = computed(() =>
+  Math.max(0, Math.ceil(((session.value?.until || 0) - now.value) / 1000)),
+);
+function persist() {
+  const s = session.value;
+  return s
+    ? db.then((d) =>
+        d.put(
+          "settings",
+          JSON.parse(
+            JSON.stringify({
+              ...s,
+              ids: undefined,
+              pick: pick.value,
+              result: result.value,
+            }),
+          ),
+          "session/" + current.value,
+        ),
+      )
+    : Promise.resolve();
+}
+async function start(mode, one) {
+  now.value = Date.now();
+  let pool = one
+    ? [one]
+    : [...(mode === "今日任务" ? questions.value : filtered.value)];
+  const filter = {
+    错题训练: (v) => v.wrong,
+    未刷练习: (v) => v.round !== bank.value.round,
+    收藏练习: (v) => v.star,
+    到期复习: (v) => v.due <= Date.now(),
+  };
+  if (filter[mode]) pool = pool.filter((x) => filter[mode](state(x)));
+  if (mode === "今日任务") {
+    const review = pool
+      .filter((x) => state(x).due <= Date.now() || state(x).wrong)
+      .sort((a, b) => state(a).due - state(b).due)
+      .slice(0, bank.value.plan.review);
+    pool = [
+      ...new Set([
+        ...review,
+        ...pool
+          .filter((x) => state(x).round !== bank.value.round)
+          .slice(0, daily.value),
+      ]),
+    ];
+  }
+  if (["随机练习", "模拟考试"].includes(mode)) {
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    pool = pool.slice(0, Math.max(1, +limit.value || 25));
+  }
+  if (!pool.length) return message("当前范围没有符合条件的题目");
+  if (session.value && !confirm("改为开始新练习？已提交的答案会保留。")) return;
+  session.value = {
+    id: uid(),
+    version: bank.value.bank.id,
+    epoch: bank.value.epoch,
+    round: bank.value.round,
+    mode,
+    i: 0,
+    ids: pool.map((q) => q.id),
+    hits: 0,
+    count: 0,
+    until:
+      mode === "模拟考试"
+        ? Date.now() + Math.max(1, +minutes.value || 30) * 60000
+        : 0,
+  };
+  const { ids, ...task } = session.value;
+  const list = Array.from(ids);
+  await (await db).put("settings", list, "list/" + task.id);
+  if (!["背题模式", "单题练习"].includes(mode)) {
+    const parts = await job("save", { qs: list });
+    const e = event(current.value, "task", {
+      ...task,
+      parts,
+      total: list.length,
+    });
+    await insert([e]);
+    bank.value.tasks.set(e.id, e);
+    pending.value++;
+    changed();
+  }
+  pick.value = "";
+  result.value = null;
+  go(2);
+  await persist();
+}
+function choose(letter) {
+  if (shown.value) return;
+  pick.value =
+    q.value.k === 1
+      ? pick.value.includes(letter)
+        ? pick.value.replace(letter, "")
+        : [...pick.value, letter].sort().join("")
+      : letter;
+  if (q.value.k !== 1) submit();
+  else persist();
+}
+async function submit(self) {
+  if (result.value !== null || !pick.value.trim()) return;
+  const ok = self ?? correct(q.value, pick.value),
+    s = session.value;
+  result.value = ok;
+  s.count++;
+  if (ok) s.hits++;
+  await action("answer", {
+    round: s.round,
+    q: q.value.id,
+    ok,
+    pick: pick.value,
+    session: s.id,
+    position: s.i,
+    count: s.count,
+    hits: s.hits,
+  });
+  await persist();
+  if (exam.value) next();
+}
+async function next() {
+  if (!session.value) return;
+  if (session.value.i + 1 >= session.value.ids.length) return finish();
+  session.value.i++;
+  result.value = null;
+  pick.value = "";
+  await persist();
+}
+async function finish() {
+  const s = session.value;
+  if (!s) return;
+  session.value = null;
+  result.value = null;
+  pick.value = "";
+  go(3);
+  await (await db).delete("settings", "session/" + current.value);
+  await (await db).delete("settings", "list/" + s.id);
+  bank.value.tasks.delete(s.id);
+  if (s.mode !== "背题模式")
+    await action("score", {
+      session: s.id,
+      mode: s.mode,
+      hits: s.hits,
+      count: s.count,
+      total: s.ids.length,
+    });
+  if (config.value.auto) sync(false);
+}
+function reset(type) {
+  if (
+    confirm(
+      type === "reset"
+        ? "确认清空本题库的学习进度和收藏？"
+        : "开始新一轮？保留历史和收藏。",
+    )
+  ) {
+    session.value = null;
+    db.then((d) => d.delete("settings", "session/" + current.value));
+    action(type);
+  }
+}
+async function saveConfig() {
+  const d = await db;
+  if (pass.value && token.value) {
+    vault.value = await seal(token.value, pass.value);
+    await d.put("settings", vault.value, "vault");
+    pass.value = "";
+  } else if (pass.value && vault.value) {
+    token.value = await unlock(vault.value, pass.value);
+    pass.value = "";
+  }
+  await d.put("settings", JSON.parse(JSON.stringify(config.value)), "config");
+}
+async function sync(manual = true) {
+  if (syncing.value || (!manual && (!token.value || !config.value.auto)))
+    return;
+  syncing.value = "检查云端";
+  try {
+    if (manual) await saveConfig();
+    const configCopy = { ...config.value, token: token.value };
+    const run = async () => {
+      try {
+        return await job(
+          "sync",
+          { config: configCopy },
+          (step) => (syncing.value = step),
+        );
+      } catch (e) {
+        if (
+          manual &&
+          e.message.startsWith("公共仓库") &&
+          confirm(e.message + "。确认本次同步？")
+        )
+          return job("sync", { config: { ...configCopy, allowPublic: true } });
+        throw e;
+      }
+    };
+    stats.value = await navigator.locks.request("shuatiba-sync", run);
+    syncStatus.value = "已同步 " + new Date().toLocaleTimeString();
+    pending.value = await (await db).count("queue");
+    if (!stats.value.pulled) return;
+    if (session.value && page.value === 2) pendingRefresh.value = true;
+    else await reload();
+    channel.postMessage("changed");
+  } catch (e) {
+    syncStatus.value = "同步失败";
+    message(e.message);
+  } finally {
+    syncing.value = "";
+  }
+}
+let refreshTimer;
+channel.onmessage = () => {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(() => {
+    if (session.value && page.value === 2) pendingRefresh.value = true;
+    else reload();
+  }, 350);
+};
+onMounted(async () => {
+  const d = await db;
+  config.value = (await d.get("settings", "config")) || config.value;
+  vault.value = await d.get("settings", "vault");
+  await reload();
+  setInterval(() => {
+    if (
+      !exam.value &&
+      Math.floor(Date.now() / 60000) === Math.floor(now.value / 60000)
+    )
+      return;
+    now.value = Date.now();
+    if (exam.value && !left.value) finish();
+  }, 1000);
+  setInterval(() => sync(false), 120000);
+  window.addEventListener("online", () => sync(false));
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden || pending.value) sync(false);
+  });
+});
+async function forget() {
+  token.value = pass.value = "";
+  vault.value = null;
+  config.value.auto = false;
+  const d = await db;
+  await d.delete("settings", "vault");
+  await d.put("settings", { ...config.value }, "config");
+  message("已关闭自动同步并清除本机令牌");
+}
+function toggleTheme() {
+  dark.value = !dark.value;
+  localStorage.dark = dark.value;
+}
+function remove(s) {
+  if (s.deleted || confirm("移入回收站？可以在题库页恢复。"))
+    action("remove", { value: !s.deleted }, s);
+}
+function version(s, id) {
+  const v = s.versions.find((x) => x.id === id);
+  if (v && confirm("恢复这个题库版本？历史作答会保留。"))
+    record(
+      event(s.b, "bank", {
+        meta: v.meta,
+        parts: v.parts,
+        count: v.count,
+        parent: s.bank.id,
+      }),
+    );
+}
+const sample = computed(() => preview.value?.qs[idx.value]);
+const chapterStats = computed(() => {
+  tick.value;
+  const map = new Map();
+  for (const x of questions.value) {
+    const v = state(x),
+      c = map.get(x.c) || { total: 0, done: 0, right: 0, count: 0 };
+    c.total++;
+    c.done += Number(v.round === bank.value.round);
+    c.count += v.count || 0;
+    c.right += v.right || 0;
+    map.set(x.c, c);
+  }
+  return [...map];
+});
+</script>
+<template>
+  <div class="shell" :class="{ dark }">
+    <header>
+      <div class="bar">
+        <b class="brand" @click="go(0)"
+          ><i><BookOpen /></i>刷题吧</b
+        >
+        <nav>
+          <button
+            v-for="(item, i) in nav"
+            :class="{ selected: i === page }"
+            @click="go(i)"
+          >
+            <component :is="icons[i]" />{{ item }}
+          </button>
+        </nav>
+        <div class="row">
+          <button @click="go(4)" class="cloud">
+            <Cloud />{{ syncing || syncStatus }}
+            <em v-if="pending">{{ pending }}</em></button
+          ><button aria-label="切换主题" @click="toggleTheme">
+            <Sun v-if="dark" /><Moon v-else />
+          </button>
+        </div>
+      </div>
+    </header>
+    <main
+      @dragover.prevent
+      @drop.prevent="openFile($event.dataTransfer.files[0])"
+    >
+      <div v-if="notice" role="status" class="toast">{{ notice }}</div>
+      <div v-if="busy" class="toast">
+        {{ busy }}…<button
+          v-if="busy === '正在校验题库'"
+          style="color: white"
+          @click="cancelJob?.()"
+        >
+          取消
+        </button>
+      </div>
+      <div class="spread">
+        <div>
+          <small
+            >{{
+              ["今日学习", "题库管理", "练习中心", "学习报告", "个人空间"][
+                page
+              ]
+            }}　/　{{ new Date().toLocaleDateString("zh-CN") }}</small
+          >
+          <h1>
+            {{
+              page === 0
+                ? bank
+                  ? "继续学习"
+                  : "开始你的第一次练习"
+                : ["", "我的题库", "刷题", "学习统计", "我的"][page]
+            }}
+          </h1>
+        </div>
+        <select
+          v-if="active.length && page !== 1 && page !== 4"
+          :value="current"
+          @change="select(active.find((s) => s.b === $event.target.value))"
+        >
+          <option v-for="s in active" :value="s.b">{{ name(s) }}</option>
+        </select>
+      </div>
+      <template
+        v-if="(!bank && page !== 4 && page !== 1) || (page === 1 && !preview)"
+      >
+        <section class="hero intro">
+          <div>
+            <span class="tag">EXCEL　/　WPS</span>
+            <h2>
+              {{ active.length ? "添加新题库" : "把你的题库，变成每日练习" }}
+            </h2>
+            <p>下载模板，填入题目和答案，再将文件拖到这里。</p>
+            <div class="row">
+              <a class="primary" href="./刷题吧_题库导入模板.xlsx" download
+                ><FileSpreadsheet />下载 Excel 模板</a
+              ><label class="outline"
+                ><Plus />导入题库<input
+                  type="file"
+                  accept=".xlsx"
+                  @change="readFile($event, openFile)"
+              /></label>
+            </div>
+          </div>
+          <div class="art">
+            <div class="paper">
+              <b>01　/　单选题</b>
+              <hr />
+              <hr />
+              <span>A　</span><span class="right">B　✓</span><span>C　</span>
+            </div>
+          </div>
+        </section>
+        <div v-if="!catalog.length" class="steps">
+          <section
+            v-for="(text, i) in [
+              '在「题库信息」填写名称，每个文件对应一个题库。',
+              '在「题目数据」每行填写一道题，支持五种题型。',
+              '上传并预览，确认保存后就可以离线练习。',
+            ]"
+          >
+            <small>0{{ i + 1 }}</small>
+            <h3>{{ ["下载模板", "填写题目", "开始刷题"][i] }}</h3>
+            <p>{{ text }}</p>
+          </section>
+        </div>
+      </template>
+      <template v-if="page === 1 && preview">
+        <section>
+          <div class="spread">
+            <h2>{{ preview.meta[0] }}</h2>
+            <button @click="preview = null"><X />取消</button>
+          </div>
+          <p>
+            共 {{ preview.qs.length }} 题 · {{ preview.errors.length }} 处错误 ·
+            {{ preview.warnings.length }} 条提醒
+          </p>
+          <div class="scroll">
+            <p
+              v-for="[line, error] in [
+                ...preview.errors,
+                ...preview.warnings,
+              ].slice(0, 200)"
+              class="bad"
+            >
+              第 {{ line }} 行　{{ error }}
+            </p>
+          </div>
+          <button v-if="preview.errors.length" @click="report" class="solid">
+            下载错误报告
+          </button>
+          <div v-else class="row">
+            <select v-model="strategy">
+              <option
+                v-for="s in active.length
+                  ? ['新建', '追加', '更新', '完整替换']
+                  : ['新建']"
+              >
+                {{ s }}
+              </option>
+            </select>
+            <select v-if="strategy !== '新建'" v-model="target">
+              <option v-for="s in active" :value="s.b">{{ name(s) }}</option>
+            </select>
+            <button class="solid" @click="commit">确认导入</button>
+          </div>
+        </section>
+        <section>
+          <small>{{ sample.c }} · {{ kinds[sample.k] }}</small>
+          <h3>{{ sample.t }}</h3>
+          <p v-for="(o, i) in sample.o">{{ ABC[i] }}　{{ o }}</p>
+          <b>答案　{{ sample.a }}</b>
+          <p>{{ sample.x }}</p>
+          <div class="row">
+            <button :disabled="idx === 0" @click="idx--">上一题</button
+            >{{ idx + 1 }} / {{ preview.qs.length
+            }}<button :disabled="idx >= preview.qs.length - 1" @click="idx++">
+              下一题
+            </button>
+          </div>
+        </section>
+      </template>
+      <template v-if="page === 1 && !preview">
+        <section v-for="s in catalog" :key="s.b">
+          <div class="spread">
+            <h3>
+              {{ name(s) }}
+              {{ s.deleted ? "· 回收站" : s.archived ? "· 已归档" : "" }}
+            </h3>
+            <small>{{ s.bank.count }} 题</small>
+          </div>
+          <p>{{ s.bank.meta[3] }}</p>
+          <p
+            class="bad"
+            v-if="
+              new Set(s.versions.map((v) => v.parent)).size < s.versions.length
+            "
+          >
+            检测到并行修改，已保留历史版本。请核对后选择需要的版本。
+          </p>
+          <div class="row">
+            <button
+              class="solid"
+              v-if="!s.archived && !s.deleted"
+              @click="
+                select(s);
+                go(0);
+              "
+            >
+              进入题库</button
+            ><button @click="exportBook(s)">导出 Excel</button
+            ><button
+              v-if="!s.deleted"
+              @click="action('archive', { value: !s.archived }, s)"
+            >
+              {{ s.archived ? "取消归档" : "归档" }}</button
+            ><button @click="remove(s)">
+              {{ s.deleted ? "恢复题库" : "移入回收站" }}
+            </button>
+            <select
+              v-if="s.versions.length > 1"
+              @change="
+                version(s, $event.target.value);
+                $event.target.value = '';
+              "
+            >
+              <option value="">历史版本</option>
+              <option v-for="v in s.versions" :value="v.id">
+                {{ new Date(v.time).toLocaleString() }} · {{ v.count }}题
+              </option>
+            </select>
+          </div>
+        </section></template
+      >
+      <template v-if="bank && page === 0">
+        <section class="hero">
+          <div>
+            <span class="tag">本轮进度　{{ done }} / {{ total }}</span>
+            <h2>{{ name(bank) }}</h2>
+            <p>
+              今日已答 {{ metrics.today }} 道　·　累计正确率
+              {{ metrics.accuracy }}
+            </p>
+            <button
+              class="primary"
+              @click="session ? go(2) : start('今日任务')"
+            >
+              {{ session ? "继续上次练习" : "开始今日任务" }}<ArrowRight />
+            </button>
+          </div>
+          <div class="ring" :style="{ '--pct': percent + '%' }">
+            <strong>{{ percent }}%</strong>
+          </div>
+        </section>
+        <div class="steps">
+          <section
+            v-for="[title, n, i] in [
+              ['每日新题', daily, 2],
+              ['待复习', metrics.due, 5],
+              ['错题', metrics.wrong, 3],
+            ]"
+            @click="start(modes[i])"
+          >
+            <small>{{ title }}</small>
+            <h2>{{ n }} <small>题</small></h2>
+          </section>
+        </div>
+      </template>
+      <template v-if="bank && (page === 0 || (page === 2 && !session))">
+        <section v-if="tasks.length">
+          <h3>其他未完成练习</h3>
+          <button v-for="t in tasks" @click="resume(t)">
+            {{ t.mode }} · 已答 {{ t.i }} / {{ t.total }}　继续
+          </button>
+        </section>
+        <section v-if="page === 2">
+          <h3>练习范围</h3>
+          <div class="row">
+            <select v-model="chapter">
+              <option value="">全部章节</option>
+              <option v-for="c in chapters">{{ c }}</option></select
+            ><select v-model="kind">
+              <option value="">全部题型</option>
+              <option v-for="(k, i) in kinds" :value="i">
+                {{ k }}
+              </option></select
+            ><input v-model="query" placeholder="搜索题号、内容、标签" />
+          </div>
+          <p>匹配 {{ filtered.length }} 道题</p>
+          <div class="row">
+            随机 / 考试题量
+            <input type="number" min="1" v-model="limit" /> 考试分钟
+            <input type="number" min="1" v-model="minutes" />
+          </div>
+        </section>
+        <section>
+          <div class="spread">
+            <h3>快捷练习</h3>
+            <button v-if="!page" @click="go(2)">
+              自定义范围<ChevronRight />
+            </button>
+          </div>
+          <div class="modes">
+            <button v-for="(mode, i) in modes" @click="start(mode)">
+              <component :is="symbols[i]" />{{ mode }}
+            </button>
+          </div>
+        </section>
+        <section v-if="page === 2">
+          <h3>浏览题目</h3>
+          <button
+            class="list"
+            v-for="x in filtered.slice(offset, offset + 30)"
+            @click="start('单题练习', x)"
+          >
+            {{ x.n }}　{{ x.t }}</button
+          ><button :disabled="!offset" @click="offset -= 30">上一页</button
+          ><button
+            :disabled="offset + 30 >= filtered.length"
+            @click="offset += 30"
+          >
+            下一页
+          </button>
+        </section>
+        <section v-else>
+          <div class="spread">
+            <h3>学习计划</h3>
+            <button @click="reset('round')">开始新一轮</button>
+          </div>
+          <div class="row">
+            每日新题<input
+              type="number"
+              min="1"
+              v-model="plan.daily"
+            />复习上限<input
+              type="number"
+              min="0"
+              v-model="plan.review"
+            />考试日期<input type="date" v-model="plan.date" /><button
+              class="solid"
+              @click="
+                action('plan', { plan: { ...plan } });
+                message('学习计划已保存');
+              "
+            >
+              保存计划
+            </button>
+          </div>
+          <p>设置考试日期后，会根据剩余天数自动分配新题。</p>
+        </section>
+      </template>
+      <template v-if="page === 2 && q">
+        <section>
+          <div class="spread">
+            <small
+              >{{ session.mode }}　{{ session.i + 1 }} /
+              {{ session.ids.length }}　{{ exam ? left + " 秒" : "" }}</small
+            ><button
+              @click="action('star', { q: q.id, value: !state(q).star })"
+            >
+              <Star :fill="state(q).star ? 'currentColor' : 'none'" />收藏
+            </button>
+          </div>
+          <progress :value="session.i + 1" :max="session.ids.length"></progress>
+          <p>{{ q.c }}　{{ kinds[q.k] }}　{{ q.d }}　{{ q.tags }}</p>
+          <h2 class="stem">{{ q.t }}</h2>
+          <button
+            v-if="q.k < 3"
+            class="option"
+            v-for="(opt, i) in q.o"
+            :class="{
+              selected: pick.includes(ABC[i]),
+              good: shown && !exam && q.a.includes(ABC[i]),
+              bad:
+                shown &&
+                !exam &&
+                pick.includes(ABC[i]) &&
+                !q.a.includes(ABC[i]),
+            }"
+            @click="choose(ABC[i])"
+          >
+            <b>{{ ABC[i] }}</b
+            >{{ opt }}
+          </button>
+          <textarea
+            v-else
+            rows="4"
+            :disabled="shown"
+            v-model="pick"
+            @change="persist"
+            placeholder="输入答案，多空用分号分隔"
+          ></textarea>
+          <aside v-if="(shown && !exam) || (q.k === 4 && pick)">
+            <b v-if="result !== null"
+              >{{ result ? "回答正确" : "回答错误" }}　</b
+            >参考答案　{{ answer }}
+            <p>{{ q.x }}</p>
+          </aside>
+          <div class="spread">
+            <button @click="finish">{{ exam ? "交卷" : "结束练习" }}</button>
+            <div v-if="!shown && q.k === 4" class="row">
+              <button :disabled="!pick" @click="submit(false)">未掌握</button
+              ><button class="solid" :disabled="!pick" @click="submit(true)">
+                已掌握
+              </button>
+            </div>
+            <button
+              class="solid"
+              v-else-if="!shown"
+              :disabled="!pick"
+              @click="submit()"
+            >
+              提交答案</button
+            ><button class="solid" v-else @click="next">
+              {{ session.i + 1 === session.ids.length ? "完成练习" : "下一题"
+              }}<ArrowRight />
+            </button>
+          </div>
+        </section>
+      </template>
+      <template v-if="page === 3 && bank">
+        <section>
+          <h3>
+            累计 {{ bank.attempts }} 次作答　·　正确率 {{ metrics.accuracy }}
+          </h3>
+          <div v-for="[c, v] in chapterStats">
+            <p>
+              {{ c }}　{{ v.done }} / {{ v.total }}　{{
+                v.count ? Math.round((100 * v.right) / v.count) + "%" : "未答"
+              }}
+            </p>
+            <progress :value="v.done" :max="v.total"></progress>
+          </div>
+        </section>
+        <section>
+          <h3>练习记录</h3>
+          <p v-for="s in scores">
+            {{ new Date(s.time).toLocaleString() }}　{{ s.mode }}　答对
+            {{ s.hits }} / {{ s.total }}　未答 {{ s.total - s.count }}
+          </p>
+          <h3>最近作答</h3>
+          <p v-for="e in history.slice(-50).reverse()">
+            {{ e.ok ? "✓" : "×" }}　{{ lookup.get(e.q)?.t || "历史题目" }}　{{
+              e.pick
+            }}
+          </p>
+          <button class="bad" @click="reset('reset')">重置本题库进度</button>
+        </section>
+      </template>
+      <template v-if="page === 4">
+        <section>
+          <h3>云端同步　·　{{ syncStatus }}</h3>
+          <p>
+            使用已初始化的 Gitee 或 GitHub
+            私有仓库。首次同步会绑定本地空间。公共仓库会公开题目、答案和学习记录。
+          </p>
+          <div class="form">
+            <input
+              v-model.trim="config.url"
+              placeholder="https://gitee.com/用户名/数据仓库"
+            /><input
+              v-model.trim="config.branch"
+              placeholder="分支（默认自动识别）"
+            /><input
+              type="password"
+              autocomplete="off"
+              v-model="token"
+              placeholder="仓库读写令牌，GitHub 使用细粒度令牌"
+            /><input
+              type="password"
+              autocomplete="off"
+              v-model="pass"
+              :placeholder="
+                vault
+                  ? '输入本地密码解锁令牌'
+                  : '可选，至少 10 位密码加密保存令牌'
+              "
+            />
+          </div>
+          <div class="row">
+            <label
+              ><input type="checkbox" v-model="config.auto" /> 自动同步</label
+            ><button class="solid" :disabled="!!syncing" @click="sync()">
+              <Cloud />{{ syncing || "立即同步" }}</button
+            >待上传 {{ pending }} 条<button
+              v-if="vault || token"
+              @click="forget"
+            >
+              清除本机令牌
+            </button>
+          </div>
+          <p v-if="stats">
+            请求 {{ stats.requests }} 次 · 上传 {{ stats.sent }} B · 下载
+            {{ stats.received }} B
+          </p>
+        </section>
+        <section>
+          <h3>本地备份</h3>
+          <p>包含所有题库和学习记录，不含访问令牌。恢复时按记录 ID 合并。</p>
+          <div class="row">
+            <button class="solid" @click="backup">导出完整备份</button
+            ><label class="outline"
+              ><History />恢复备份<input
+                type="file"
+                accept=".gz"
+                @change="readFile($event, restore)"
+            /></label>
+          </div>
+        </section>
+      </template>
+    </main>
+  </div>
+</template>
