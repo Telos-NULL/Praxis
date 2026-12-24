@@ -70,7 +70,7 @@ import {
 } from "./practice.js";
 import Recall from "./Recall.vue";
 import UpdatePrompt from "./UpdatePrompt.vue";
-const { dark, hint, chooseTheme, cycleTheme } = useTheme();
+const { dark, displayedMode, hint, chooseTheme, cycleTheme } = useTheme();
 const loaded = ref(false),
   writing = ref(0),
   saving = ref(false);
@@ -1950,12 +1950,10 @@ watch(frame, async (key) => {
           /><button
             class="theme-cycle"
             aria-label="切换主题"
-            :title="themes.find((t) => t.id === prefs.themeMode).label"
+            :title="themes.find((t) => t.id === displayedMode).label"
             @click="cycleTheme"
           >
-            <component
-              :is="themes.find((t) => t.id === prefs.themeMode).icon"
-            />
+            <component :is="themes.find((t) => t.id === displayedMode).icon" />
           </button>
           <span class="theme-status" role="status">{{ hint }}</span>
         </div>
@@ -2753,13 +2751,13 @@ watch(frame, async (key) => {
             role="group"
             aria-label="外观模式"
             :style="{
-              '--tab': themes.findIndex((t) => t.id === prefs.themeMode),
+              '--tab': themes.findIndex((t) => t.id === displayedMode),
             }"
           >
             <button
               v-for="t in themes"
               :key="t.id"
-              :aria-pressed="prefs.themeMode === t.id"
+              :aria-pressed="displayedMode === t.id"
               @click="chooseTheme(t.id, $event)"
             >
               <component :is="t.icon" />{{ t.label

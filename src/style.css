@@ -455,41 +455,20 @@ aside {
       fill 0.2s ease,
       stroke 0.2s ease;
   }
-  :root[data-theme-fx] .theme-tabs {
-    view-transition-name: theme-tabs;
-  }
-  ::view-transition-group(theme-tabs) {
-    animation: none;
-    z-index: 2;
-  }
-  ::view-transition-old(theme-tabs) {
-    display: none;
-  }
-  ::view-transition-new(theme-tabs) {
-    animation: none;
-    mix-blend-mode: normal;
-  }
-  /* Keep controls live above the shrinking snapshot. */
-  :root[data-theme-fx] .theme-cycle {
-    view-transition-name: theme-control;
-  }
-  :root[data-theme-fx] .theme-status {
-    view-transition-name: theme-tip;
-  }
-  ::view-transition-group(theme-control),
-  ::view-transition-group(theme-tip) {
-    animation: none;
-    z-index: 2;
-  }
-  ::view-transition-old(theme-control),
-  ::view-transition-old(theme-tip) {
-    animation: none;
-    opacity: 0;
-  }
-  ::view-transition-new(theme-control),
-  ::view-transition-new(theme-tip) {
-    animation: none;
-    mix-blend-mode: normal;
+  /* Let the page mask control color changes, keeping motion within controls. */
+  :root:is(
+      [data-theme-fx="expand"],
+      [data-theme-fx="shrink"],
+      [data-theme-fx="fade"]
+    )
+    *::before,
+  :root:is(
+      [data-theme-fx="expand"],
+      [data-theme-fx="shrink"],
+      [data-theme-fx="fade"]
+    )
+    * {
+    transition-property: transform, opacity !important;
   }
   :root[data-theme-fx]::view-transition {
     pointer-events: none;
@@ -511,7 +490,7 @@ aside {
       calc((var(--wave-radius) - var(--theme-radius)) * 0.45 + 2px)
     );
     --ramp:
-      #000 calc(var(--wave-radius) - var(--edge)),
+      var(--wave-ink) calc(var(--wave-radius) - var(--edge)),
       transparent var(--wave-radius);
     mask-image: radial-gradient(
       circle at var(--theme-left) var(--theme-top),
@@ -530,8 +509,8 @@ aside {
     --r: var(--theme-right);
     --b: var(--theme-bottom);
     --band:
-      transparent 0, #000 var(--edge), #000 calc(100% - var(--edge)),
-      transparent 100%;
+      transparent 0, var(--wave-ink) var(--edge),
+      var(--wave-ink) calc(100% - var(--edge)), transparent 100%;
     --w: var(--wave-radius);
     mask:
       radial-gradient(circle at right bottom, var(--ramp)) 0 0 / var(--l)
@@ -562,7 +541,20 @@ aside {
   inherits: false;
   initial-value: 0px;
 }
+/* Only the small footprint at the trigger fades in or out. */
+@property --wave-ink {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: black;
+}
 @keyframes reveal-theme {
+  0% {
+    --wave-ink: transparent;
+  }
+  15%,
+  100% {
+    --wave-ink: black;
+  }
   from {
     --wave-radius: var(--theme-radius);
   }
@@ -604,7 +596,22 @@ aside {
 .theme-status:empty {
   display: none;
 }
-.theme-status:not(:empty),
+@media (prefers-reduced-motion: no-preference) {
+  .theme-status:not(:empty) {
+    animation: theme-hint 1200ms ease both;
+  }
+}
+@keyframes theme-hint {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  15%,
+  85% {
+    opacity: 1;
+  }
+}
+
 dialog[open],
 .front,
 article {

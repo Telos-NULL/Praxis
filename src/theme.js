@@ -21,13 +21,23 @@ export function useTheme() {
   const system = matchMedia("(prefers-color-scheme: dark)");
   const reduce = matchMedia("(prefers-reduced-motion: reduce)");
   const dark = ref(root.classList.contains("dark"));
+  // Keep the previous controls in the old page snapshot until paint().
+  const displayedMode = ref(prefs.value.themeMode);
   const hint = ref("");
+  let pendingHint = "";
+  function showHint() {
+    if (!pendingHint) return;
+    hint.value = pendingHint;
+    pendingHint = "";
+    hintTimer = setTimeout(() => (hint.value = ""), 1200);
+  }
   let transition,
     sequence = 0,
     queued,
     hintTimer,
     fadeTimer;
-  function paint(next) {
+  function paint(next, mode) {
+    displayedMode.value = mode;
     dark.value = next;
     root.classList.toggle("dark", next);
     root.style.removeProperty("background-color");
@@ -75,41 +85,42 @@ export function useTheme() {
         /* IndexedDB remains authoritative. */
       }
     }
-    if (event) {
-      clearTimeout(hintTimer);
-      hint.value = "";
-      const show = () => {
-        hint.value =
-          mode === "system"
-            ? "已跟随设备（当前" + (next ? "夜间" : "白天") + "）"
-            : "已切换至" + (next ? "夜间" : "白天") + "模式";
-        hintTimer = setTimeout(() => (hint.value = ""), 1200);
-      };
-      if (animate && (next !== dark.value || transition))
-        hintTimer = setTimeout(show, 300);
-      else show();
-    }
+    clearTimeout(hintTimer);
+    hint.value = "";
+    pendingHint = event
+      ? mode === "system"
+        ? "已跟随设备（当前" + (next ? "夜间" : "白天") + "）"
+        : "已切换至" + (next ? "夜间" : "白天") + "模式"
+      : "";
     if (!animate) {
       reset();
-      paint(next);
+      paint(next, mode);
+      showHint();
       return;
     }
     // Persist every click, but let the visible wave finish before changing direction.
     if (transition) {
-      queued = { next, origin };
+      queued = { next, origin, mode };
       return;
     }
-    start(next, origin);
+    start(next, origin, mode);
   }
-  function start(next, origin) {
-    if (next === dark.value) return;
+  function start(next, origin, mode) {
+    if (next === dark.value) {
+      displayedMode.value = mode;
+      showHint();
+      return;
+    }
     reset();
     const id = sequence;
     if (!document.startViewTransition) {
       root.dataset.themeFx = "fallback";
       void root.offsetWidth;
-      paint(next);
-      fadeTimer = setTimeout(reset, 260);
+      paint(next, mode);
+      fadeTimer = setTimeout(() => {
+        reset();
+        showHint();
+      }, 260);
       return;
     }
     if (
@@ -150,7 +161,7 @@ export function useTheme() {
     root.dataset.themeFx = origin ? (next ? "expand" : "shrink") : "fade";
     // A skipped transition may still invoke its callback after the next click.
     const apply = () => {
-      if (sequence === id) paint(next);
+      if (sequence === id) paint(next, mode);
     };
     try {
       transition = document.startViewTransition(async () => {
@@ -164,12 +175,14 @@ export function useTheme() {
           delete root.dataset.themeFx;
           const pending = queued;
           queued = null;
-          if (pending) start(pending.next, pending.origin);
+          if (pending) start(pending.next, pending.origin, pending.mode);
+          else showHint();
         }
       });
     } catch {
       apply();
       reset();
+      showHint();
     }
   }
   function chooseTheme(mode, event) {
@@ -206,5 +219,5 @@ export function useTheme() {
     document.removeEventListener("visibilitychange", refresh);
     window.removeEventListener("pageshow", refresh);
   });
-  return { dark, hint, chooseTheme, cycleTheme };
+  return { dark, displayedMode, hint, chooseTheme, cycleTheme };
 }

@@ -192,8 +192,23 @@ try {
           ).maskImage,
         index,
       );
+      assert.deepEqual(
+        await p.evaluate(() =>
+          [".theme-tabs", ".theme-cycle", ".theme-status"].map(
+            (selector) =>
+              getComputedStyle(document.querySelector(selector))
+                .viewTransitionName,
+          ),
+        ),
+        ["none", "none", "none"],
+      );
+      assert.equal(await p.locator(".theme-status").textContent(), "");
       assert.equal(mask.match(/gradient/g)?.length, 6);
       await idle();
+      await p
+        .locator(".theme-status")
+        .filter({ hasText: index ? "已切换至夜间" : "已切换至白天" })
+        .waitFor();
       assert.equal(await tabs.nth(index).getAttribute("aria-pressed"), "true");
     }
     await tabs.nth(2).click();
