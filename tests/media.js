@@ -78,6 +78,40 @@ try {
     await p.getByPlaceholder("必填", { exact: true }).fill("自建");
     await p.getByPlaceholder("章节、单元、专题…").fill("单元");
     await click("添加题目");
+    const badges = p.locator(".kind-choice .kind-label");
+    await badges.first().waitFor();
+    for (const [colorScheme, expected] of [
+      ["dark", ["193e5e", "543519", "3f3259", "17483f", "552d43"]],
+      ["light", ["dbeafe", "ffedd5", "ede9fe", "ccfbf1", "fce7f3"]],
+    ]) {
+      await p.emulateMedia({ colorScheme });
+      await p.waitForFunction(
+        (dark) => document.documentElement.classList.contains("dark") === dark,
+        colorScheme === "dark",
+      );
+      const colors = await badges.evaluateAll((nodes) =>
+        nodes.map((el) => {
+          if (
+            el.scrollWidth > el.clientWidth ||
+            el.getBoundingClientRect().right > innerWidth
+          )
+            throw Error("题型标签超出可用宽度");
+          return getComputedStyle(el).backgroundColor;
+        }),
+      );
+      assert.deepEqual(
+        colors,
+        expected.map(
+          (hex) =>
+            "rgb(" +
+            hex
+              .match(/../g)
+              .map((c) => parseInt(c, 16))
+              .join(", ") +
+            ")",
+        ),
+      );
+    }
     await p.getByLabel("题目", { exact: true }).fill("这是题目");
     await p.getByLabel("选项A", { exact: true }).fill("一");
     await p.getByLabel("选项B", { exact: true }).fill("二");
@@ -99,13 +133,11 @@ try {
     await click("保存题目");
     await click("保存题库");
     await p.locator(".bank-editor").waitFor({ state: "hidden" });
-    await p
-      .locator('input[accept=".xlsx,.praxis"]')
-      .setInputFiles({
-        name: "图文.xlsx",
-        mimeType: "application/octet-stream",
-        buffer: Buffer.from(data),
-      });
+    await p.locator('input[accept=".xlsx,.praxis"]').setInputFiles({
+      name: "图文.xlsx",
+      mimeType: "application/octet-stream",
+      buffer: Buffer.from(data),
+    });
     await click("导入前编辑");
     await click("专题管理");
     await p.getByText("第二组", { exact: true }).waitFor();

@@ -9,10 +9,12 @@ import {
   FolderInput,
   ListFilter,
 } from "@lucide/vue";
+import QuestionType from "./QuestionType.vue";
 import { prefs } from "./theme.js";
 const props = defineProps({
   title: String,
   bank: Boolean,
+  questionTypes: Boolean,
   items: Array,
   modelValue: [String, Number],
 });
@@ -184,7 +186,11 @@ function outside(e) {
       @keydown.up.prevent="show"
     >
       <component :is="icon" class="symbol" />
-      <span :key="current?.value">{{
+      <QuestionType
+        v-if="questionTypes && Number.isInteger(current?.value)"
+        :kind="current.value"
+      />
+      <span v-else :key="current?.value">{{
         current?.short || current?.label || title
       }}</span>
       <ChevronDown v-if="!fixed" class="chevron" />
@@ -209,8 +215,9 @@ function outside(e) {
           @pointerdown="mobile.matches && drag($event)"
           @pointerup="release"
           @pointercancel="startY = null"
-          >{{ title }}</b
-        ><button aria-label="关闭选择面板" @click="close()"><X /></button>
+          >{{ title }}</b><button aria-label="关闭选择面板" @click="close()">
+          <X />
+        </button>
       </div>
       <input
         v-if="bank && items.length >= 6"
@@ -254,8 +261,14 @@ function outside(e) {
             <path v-if="modelValue === item.value" d="M4 12 L9 17 L20 6" />
           </svg>
           <div class="copy">
-            {{ item.label
-            }}<small v-if="item.description">{{ item.description }}</small>
+            <QuestionType
+              v-if="questionTypes && Number.isInteger(item.value)"
+              :kind="item.value"
+            />
+            <template v-else>{{ item.label }}</template><small
+              v-if="item.description"
+              >{{ item.description }}</small
+            >
           </div>
           <small v-if="item.count != null">{{ item.count }} 题</small>
         </div>

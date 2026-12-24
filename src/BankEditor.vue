@@ -13,6 +13,7 @@ import { database, uid } from "./data.js";
 import { kinds, ABC } from "./book.js";
 import { validate, exportRows } from "./import.js";
 import { ids, refs, tag, imagePattern } from "./assets.js";
+import QuestionType from "./QuestionType.vue";
 import SelectMenu from "./SelectMenu.vue";
 import Rich from "./Rich.vue";
 import Picture from "./Picture.vue";
@@ -373,10 +374,12 @@ function submit() {
       <div class="row">
         <button
           v-for="(kind, k) in kinds"
-          :class="{ selected: k === edit.k }"
+          :key="kind"
+          class="kind-choice"
+          :aria-pressed="k === edit.k"
           @click="changeType(k)"
         >
-          {{ kind }}
+          <QuestionType :kind="k" />
         </button>
       </div>
       <div class="row">
@@ -601,6 +604,7 @@ function submit() {
         <div class="row">
           <input placeholder="搜索题目" v-model="filter" /><SelectMenu
             title="题型"
+            question-types
             :items="[{ label: '全部题型', value: '' }, ...allTypes]"
             v-model="type"
           /><SelectMenu
@@ -615,8 +619,9 @@ function submit() {
               selected = new Set(selected.size ? [] : filtered.map((q) => q.id))
             "
           >
-            {{ selected.size ? "取消选择" : "选择全部" }}</button
-          ><button @click="rows.forEach((q, i) => (q.n = String(i + 1)))">
+            {{ selected.size ? "取消选择" : "选择全部" }}</button><button
+            @click="rows.forEach((q, i) => (q.n = String(i + 1)))"
+          >
             重新编号
           </button>
           <template v-if="selected.size"
@@ -653,7 +658,8 @@ function submit() {
                     type="checkbox"
                     v-model="selected"
                     :value="q.id"
-                  /><small>{{ q.n }} · {{ kinds[q.k] }} · {{ q.c }}</small
+                  /><QuestionType :kind="q.k" /><small
+                    >{{ q.n }} · {{ q.c }}</small
                   ><span><Rich :text="q.t" small /></span>
                 </div>
                 <div class="row" v-if="tab === '题目'">
@@ -719,6 +725,13 @@ function submit() {
   overflow: auto;
   overscroll-behavior: contain;
 }
+.kind-choice {
+  padding: 5px;
+  min-height: 44px;
+}
+.kind-choice[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 2px var(--green);
+}
 .item {
   height: 112px;
   border-bottom: 1px solid var(--line);
@@ -736,7 +749,7 @@ function submit() {
   height: 58px;
   overflow: hidden;
 }
-.line span,
+.line > span:not(.kind-label),
 .line small {
   white-space: nowrap;
   overflow: hidden;

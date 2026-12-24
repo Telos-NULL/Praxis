@@ -3348,6 +3348,7 @@ watch(frame, async (key) => {
               />
               <SelectMenu
                 title="题型"
+                question-types
                 v-model="kind"
                 :items="ranges.types"
               /><input v-model="query" placeholder="搜索题号、内容" />
@@ -3662,6 +3663,7 @@ watch(frame, async (key) => {
                 />
                 <SelectMenu
                   title="题型"
+                  question-types
                   v-model="missKind"
                   :items="[
                     { value: '', label: '全部题型' },
