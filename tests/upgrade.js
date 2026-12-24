@@ -84,11 +84,9 @@ try {
     await p.locator(".theme-cycle").click();
     await p.waitForSelector("html.dark");
     await p.waitForTimeout(720);
-    assert.match(
-      await p.evaluate(() =>
-        document.documentElement.style.getPropertyValue("--theme-start"),
-      ),
-      /^circle/,
+    assert.equal(
+      await p.evaluate(() => document.documentElement.dataset.themeShape),
+      "circle",
     );
     await p.locator("input[type=file]").setInputFiles({
       name: "test.xlsx",
@@ -163,12 +161,38 @@ try {
     for (const index of [0, 1]) {
       await tabs.nth(index).click({ position: { x: 6, y: 12 } });
       await p.waitForSelector(index ? "html.dark" : "html:not(.dark)");
-      const start = await p.evaluate(() =>
-        document.documentElement.style.getPropertyValue("--theme-start"),
+      const start = await p.evaluate(() => {
+        const root = document.documentElement;
+        const value = (k) =>
+          parseFloat(root.style.getPropertyValue("--theme-" + k));
+        return {
+          shape: root.dataset.themeShape,
+          x: value("left") - value("radius"),
+          edge: value("feather"),
+        };
+      });
+      assert.equal(start.shape, "rect");
+      assert.ok(
+        width < 600
+          ? start.edge >= 40 && start.edge <= 60
+          : start.edge >= 80 && start.edge <= 100,
       );
-      assert.match(start, /^inset.*round 10px/);
       const box = await tabs.nth(index).boundingBox();
-      assert.ok(Math.abs(parseFloat(start.split(" ")[3]) - box.x) < 2);
+      assert.ok(Math.abs(start.x - box.x) < 2);
+      await p.waitForFunction(() =>
+        document
+          .getAnimations()
+          .some((a) => a.animationName === "reveal-theme"),
+      );
+      const mask = await p.evaluate(
+        (i) =>
+          getComputedStyle(
+            document.documentElement,
+            i ? "::view-transition-new(root)" : "::view-transition-old(root)",
+          ).maskImage,
+        index,
+      );
+      assert.equal(mask.match(/gradient/g)?.length, 6);
       await idle();
       assert.equal(await tabs.nth(index).getAttribute("aria-pressed"), "true");
     }

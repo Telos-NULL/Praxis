@@ -112,23 +112,40 @@ export function useTheme() {
       fadeTimer = setTimeout(reset, 260);
       return;
     }
-    if (!CSS.supports("clip-path", "inset(0 round 10px)")) origin = null;
+    if (
+      !CSS.registerProperty ||
+      !CSS.supports("mask-image", "radial-gradient(black,transparent)")
+    )
+      origin = null;
     if (origin) {
       const { circle, r, radius } = origin;
-      const x = r.left + r.width / 2,
-        y = r.top + r.height / 2;
+      // Keep the corner centers fixed. Growing their radius expands the outline evenly.
+      const left = Math.round(r.left + radius),
+        top = Math.round(r.top + radius);
+      const right = circle ? left : Math.round(r.right - radius),
+        bottom = circle ? top : Math.round(r.bottom - radius);
+      const feather =
+        innerWidth <= 600
+          ? Math.min(60, Math.max(40, innerWidth * 0.12))
+          : Math.min(100, Math.max(80, innerWidth * 0.07));
       const limit = Math.ceil(
-        Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y)),
+        Math.hypot(
+          Math.max(left, innerWidth - right),
+          Math.max(top, innerHeight - bottom),
+        ) + feather,
       );
-      const start = circle
-        ? `circle(${radius}px at ${x}px ${y}px)`
-        : `inset(${r.top}px ${innerWidth - r.right}px ${innerHeight - r.bottom}px ${r.left}px round ${radius}px)`;
-      const end = circle
-        ? `circle(${limit}px at ${x}px ${y}px)`
-        : "inset(-48px round 48px)";
-      root.style.setProperty("--theme-start", start);
-      root.style.setProperty("--theme-end", end);
-      root.style.setProperty("--theme-time", next ? "520ms" : "460ms");
+      for (const [key, value] of Object.entries({
+        left,
+        top,
+        right,
+        bottom,
+        radius,
+        limit,
+        feather,
+      }))
+        root.style.setProperty("--theme-" + key, value + "px");
+      root.style.setProperty("--theme-time", next ? "600ms" : "550ms");
+      root.dataset.themeShape = circle ? "circle" : "rect";
     }
     root.dataset.themeFx = origin ? (next ? "expand" : "shrink") : "fade";
     // A skipped transition may still invoke its callback after the next click.

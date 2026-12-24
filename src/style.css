@@ -506,24 +506,68 @@ aside {
   :root[data-theme-fx="shrink"]::view-transition-old(root) {
     animation: reveal-theme var(--theme-time) cubic-bezier(0.45, 0.05, 0.32, 1)
       both;
-    animation-name: reveal-theme, theme-fade;
-    animation-duration: var(--theme-time), 80ms;
+    --edge: min(
+      var(--theme-feather),
+      calc((var(--wave-radius) - var(--theme-radius)) * 0.45 + 2px)
+    );
+    --ramp:
+      #000 calc(var(--wave-radius) - var(--edge)),
+      transparent var(--wave-radius);
+    mask-image: radial-gradient(
+      circle at var(--theme-left) var(--theme-top),
+      var(--ramp)
+    );
+  }
+  /* Four corners and two strips soften only the moving boundary. */
+  :root[data-theme-shape="rect"][data-theme-fx="expand"]::view-transition-new(
+      root
+    ),
+  :root[data-theme-shape="rect"][data-theme-fx="shrink"]::view-transition-old(
+      root
+    ) {
+    --l: var(--theme-left);
+    --t: var(--theme-top);
+    --r: var(--theme-right);
+    --b: var(--theme-bottom);
+    --band:
+      transparent 0, #000 var(--edge), #000 calc(100% - var(--edge)),
+      transparent 100%;
+    --w: var(--wave-radius);
+    mask:
+      radial-gradient(circle at right bottom, var(--ramp)) 0 0 / var(--l)
+        var(--t) no-repeat,
+      radial-gradient(circle at left bottom, var(--ramp)) var(--r) 0 /
+        calc(100% - var(--r)) var(--t) no-repeat,
+      radial-gradient(circle at right top, var(--ramp)) 0 var(--b) / var(--l)
+        calc(100% - var(--b)) no-repeat,
+      radial-gradient(circle at left top, var(--ramp)) var(--r) var(--b) /
+        calc(100% - var(--r)) calc(100% - var(--b)) no-repeat,
+      linear-gradient(to bottom, var(--band)) var(--l)
+        calc(var(--t) - var(--w)) / calc(var(--r) - var(--l))
+        calc(var(--b) - var(--t) + 2 * var(--w)) no-repeat,
+      linear-gradient(to right, var(--band)) calc(var(--l) - var(--w))
+        var(--t) / calc(var(--r) - var(--l) + 2 * var(--w))
+        calc(var(--b) - var(--t)) no-repeat;
   }
   :root[data-theme-fx="shrink"]::view-transition-old(root) {
     z-index: 1;
     animation-direction: reverse;
-    animation-delay: 0ms, 380ms;
   }
   :root[data-theme-fx="fade"]::view-transition-new(root) {
     animation: theme-fade 350ms ease-in-out both;
   }
 }
+@property --wave-radius {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
 @keyframes reveal-theme {
   from {
-    clip-path: var(--theme-start);
+    --wave-radius: var(--theme-radius);
   }
   to {
-    clip-path: var(--theme-end);
+    --wave-radius: var(--theme-limit);
   }
 }
 @keyframes theme-fade {
@@ -1374,12 +1418,12 @@ aside {
 }
 main.fx .theme-tabs::before {
   transition:
-    transform 240ms cubic-bezier(0.25, 0.8, 0.3, 1),
-    background-color 240ms;
+    transform 280ms cubic-bezier(0.25, 0.8, 0.3, 1),
+    background-color 280ms;
 }
 main.fx .theme-tabs button {
   transition:
-    color 240ms,
+    color 280ms,
     transform 120ms;
 }
 @media (max-width: 540px) {
