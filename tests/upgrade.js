@@ -84,18 +84,27 @@ try {
     await p.locator(".theme-cycle").click();
     await p.waitForSelector("html.dark");
     await p.waitForTimeout(720);
-    await p
-      .locator("input[type=file]")
-      .setInputFiles({
-        name: "test.xlsx",
-        mimeType: "application/octet-stream",
-        buffer: data,
-      });
+    await p.locator("input[type=file]").setInputFiles({
+      name: "test.xlsx",
+      mimeType: "application/octet-stream",
+      buffer: data,
+    });
     await click("确认导入");
+    await p.getByText("开始今日任务", { exact: true }).waitFor();
+    await click("刷题");
+    await p.getByPlaceholder("搜索题号、内容").fill("请解释");
     await click("智能记忆");
     await p.locator(".front").waitFor();
     assert.equal(await p.locator("textarea,article,.rail").count(), 0);
     await p.keyboard.press("Space");
+    await p.locator("article").waitFor();
+    await p.goBack();
+    await p.getByText("练习范围").waitFor();
+    assert.equal(
+      await p.getByPlaceholder("搜索题号、内容").inputValue(),
+      "请解释",
+    );
+    await p.goForward();
     await p.locator("article").waitFor();
     assert.equal(await p.locator(".rail button").count(), 3);
     const rail = await p.locator(".rail").boundingBox();
@@ -155,6 +164,22 @@ try {
     await click("关闭记录");
     await click("首页");
     await click("模拟考试");
+    await p.getByText("提前交卷").waitFor();
+    const examIndex = await p.evaluate(() => history.state.index);
+    let prompts = 0;
+    p.on("dialog", (d) => (++prompts === 1 ? d.dismiss() : d.accept()));
+    await p.goBack();
+    await p.waitForFunction(
+      (i) =>
+        history.state.index === i &&
+        document.body.innerText.includes("提前交卷"),
+      examIndex,
+    );
+    await p.waitForTimeout(150);
+    assert.equal(prompts, 1);
+    await p.goBack();
+    await click("继续上次练习");
+    assert.equal(prompts, 2);
     for (let i = 0; i < 6; i++) await click("已回忆，下一题");
     await click("交卷并自评");
     await p.locator(".front").click();

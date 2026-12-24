@@ -2,10 +2,17 @@
 import { ref, onMounted, onUnmounted } from "vue";
 import { Check, X, HelpCircle, Eye } from "@lucide/vue";
 import { dayKey, forecast, ratings, practiceModes } from "./memory.js";
-const p = defineProps(["q", "state", "mode", "saving", "remaining"]);
-const emit = defineEmits(["rate", "finish", "next"]);
+const p = defineProps([
+  "q",
+  "state",
+  "mode",
+  "saving",
+  "remaining",
+  "revealed",
+]);
+const emit = defineEmits(["reveal", "rate", "finish", "next"]);
 const back = p.mode === "背题模式",
-  open = ref(back),
+  open = ref(back || p.revealed),
   choice = ref("");
 const icons = { known: Check, forgotten: X, fuzzy: HelpCircle };
 function label(key) {
@@ -20,6 +27,7 @@ function label(key) {
 }
 function reveal() {
   open.value = true;
+  emit("reveal");
 }
 function rate(key) {
   if (!open.value || back || p.saving) return;
@@ -54,8 +62,7 @@ onUnmounted(() => window.removeEventListener("keydown", keydown));
 </script>
 <template>
   <button class="front" v-if="!open" @click="reveal">
-    <strong>{{ q.t }}</strong
-    ><span><Eye /> 单击查看答案</span>
+    <strong>{{ q.t }}</strong><span><Eye /> 单击查看答案</span>
   </button>
   <div v-else class="solution">
     <div>
@@ -84,8 +91,11 @@ onUnmounted(() => window.removeEventListener("keydown", keydown));
   </div>
   <div class="spread">
     <button :disabled="saving" @click="emit('finish')">
-      {{ mode === "模拟考试" ? "交卷" : "结束练习" }}</button
-    ><button v-if="back" class="solid" @click="$emit('next')">
+      {{ mode === "模拟考试" ? "交卷" : "结束练习" }}</button><button
+      v-if="back"
+      class="solid"
+      @click="$emit('next')"
+    >
       {{ remaining ? "下一题" : "完成练习" }}
     </button>
   </div>

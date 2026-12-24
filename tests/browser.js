@@ -58,8 +58,14 @@ async function open(width) {
   return a;
 }
 const click = (t) => p.getByText(t, { exact: true }).first().click();
-async function sync() {
+async function settings() {
   await click("我的");
+  const toggle = p.locator("#cloud .sync-toggle");
+  if ((await toggle.getAttribute("aria-expanded")) === "false")
+    await toggle.click();
+}
+async function sync() {
+  await settings();
   await p.locator(".guide-head").click();
   await p.locator(".guide-expand").evaluate(async (el) => {
     await Promise.all(el.getAnimations().map((a) => a.finished));
@@ -97,11 +103,10 @@ async function sync() {
     assert.equal(seq, start);
     await click("绑定个人数据仓库");
     await click("确认绑定并同步");
-  } else await click("立即同步");
-  await p.getByText(/请求 \d+ 次/).waitFor();
+  } else await p.locator("button.cloud").click();
+  await p.locator("button.cloud[data-state=ok]").waitFor();
   await p.waitForFunction(
     () =>
-      document.body.innerText.includes("立即同步") &&
       document.body.innerText.includes("已同步") &&
       !document.querySelector("#cloud fieldset").disabled,
   );
@@ -115,6 +120,10 @@ try {
     mimeType: "application/octet-stream",
     buffer: Buffer.from(await workbook(["综合测试"], rows)),
   });
+  await p.getByText("确认导入").waitFor();
+  await p.goBack();
+  await p.getByText("确认导入").waitFor({ state: "hidden" });
+  await p.goForward();
   await click("确认导入");
   await click("顺序练习");
   await p.locator(".option").nth(1).click();
@@ -129,6 +138,16 @@ try {
     Buffer.from(files.get("README.md").content, "base64").toString();
   assert.match(readme(), /综合测试/);
   assert.ok(!readme().includes("一加一"));
+  await click("统计");
+  await click("我的");
+  await p.locator(".sync-toggle").click();
+  await p.locator(".guide-head").click();
+  await p.goBack();
+  await p.locator('.guide-head[aria-expanded="false"]').waitFor();
+  await p.goBack();
+  await p.locator('.sync-toggle[aria-expanded="false"]').waitFor();
+  await p.goBack();
+  await p.getByText(/累计 1 次作答/).waitFor();
   const count = seq;
   await sync();
   assert.equal(seq, count);
@@ -140,7 +159,8 @@ try {
   boardError = true;
   await sync();
   assert.equal(readme(), "我的说明");
-  await click("我的");
+  await settings();
+  await click("个人仓库学习看板");
   await p.getByText(/看板待重试/).waitFor();
   boardError = false;
   await sync();
@@ -164,7 +184,7 @@ try {
   files.delete("README.md");
   isPublic = true;
   await click("我的");
-  await click("立即同步");
+  await p.locator("button.cloud").click();
   await p
     .locator("#cloud .bad")
     .filter({ hasText: /公共|公开/ })
@@ -188,6 +208,13 @@ try {
   p = a;
   await click("首页");
   await click("智能记忆");
+  await p.locator(".option").first().waitFor();
+  const beforeSync = await p.evaluate(() => history.state.index);
+  const request = p.waitForRequest((r) => r.url().includes("/repos/"));
+  await p.locator("button.cloud").click();
+  await request;
+  await p.locator("button.cloud[data-state=ok]").waitFor();
+  assert.equal(await p.evaluate(() => history.state.index), beforeSync);
   await p.locator(".option").first().click();
   await click("下一题");
   await sync();
@@ -213,15 +240,15 @@ try {
     });
   }
   await p.reload();
-  await click("我的");
-  await p.getByText(/请求 \d+ 次/).waitFor();
+  await settings();
+  await p.locator("button.cloud[data-state=ok]").waitFor();
   assert.deepEqual(await inspectCredentials(), ["device", false]);
   await p.getByLabel("记住访问令牌").uncheck();
   await p.getByText(/仅当前页面使用/).waitFor();
   await p.getByText(/仅本次授权/).waitFor();
   assert.deepEqual(await inspectCredentials(), [null, null]);
   await p.reload();
-  await click("我的");
+  await settings();
   await p.getByText(/未保存令牌/).waitFor();
   assert.equal(await p.locator("#cloud .form input").count(), 0);
   await p.getByLabel("记住访问令牌").check();
@@ -231,16 +258,16 @@ try {
     .getByLabel("仓库访问令牌", { exact: true })
     .fill(process.env.GITEE ? "test" : "github_pat_test");
   await click("保存并同步");
-  await p.getByText(/请求 \d+ 次/).waitFor();
+  await p.locator("button.cloud[data-state=ok]").waitFor();
   assert.deepEqual(await inspectCredentials(), ["password", null]);
   await p.reload();
   await p.locator("dialog input").fill("example-1234");
   await click("解锁并同步");
-  await click("我的");
-  await p.getByText(/请求 \d+ 次/).waitFor();
+  await settings();
+  await p.locator("button.cloud[data-state=ok]").waitFor();
   console.log("browser sync, cross-device queue and backup ok");
 } catch (e) {
-  console.log((await p.locator("body").innerText()).slice(-450));
+  console.log((await p.locator("body").innerText()).slice(0, 390), e.stack);
   throw e;
 } finally {
   await browser.close();

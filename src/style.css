@@ -1001,3 +1001,98 @@ dialog.bind-dialog {
 #cloud fieldset > .row {
   margin-top: 18px;
 }
+
+#cloud {
+  scroll-margin-top: 92px;
+  overflow-wrap: anywhere;
+}
+#cloud h3 {
+  margin: 0;
+}
+.cloud-row {
+  margin: 16px 0;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.cloud-row a {
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: none;
+}
+.cloud-row p {
+  font-size: 14px;
+  margin: 5px 0 0;
+}
+.auto-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+.auto-switch input {
+  appearance: none;
+  border: none;
+  cursor: pointer;
+  border-radius: 24px;
+  width: 40px;
+  height: 24px;
+  background: var(--muted);
+  padding: 3px;
+}
+.auto-switch input:checked {
+  background: var(--green);
+}
+.auto-switch input:before {
+  content: "";
+  display: block;
+  width: 18px;
+  height: 18px;
+  background: white;
+  border-radius: 50%;
+}
+.auto-switch input:checked:before {
+  transform: translateX(16px);
+}
+.sync-toggle {
+  width: 100%;
+  padding: 14px 0 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+.sync-toggle[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+.sync-body {
+  padding-top: 12px;
+}
+.back-link {
+  padding: 4px 0;
+  margin-bottom: 10px;
+  color: var(--green);
+}
+section.unbound {
+  padding: 6px 16px;
+}
+.bar .theme-cycle {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  justify-content: center;
+}
+@media (prefers-reduced-motion: no-preference) {
+  main.fx .fold-enter-active,
+  main.fx .fold-leave-active {
+    transition:
+      opacity 0.18s,
+      transform 0.18s;
+  }
+  main.fx .fold-enter-from,
+  main.fx .fold-leave-to {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  main.fx .auto-switch input:before,
+  main.fx .sync-toggle svg {
+    transition: transform 0.18s;
+  }
+}

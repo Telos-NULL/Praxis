@@ -3,8 +3,8 @@ import { ref, computed, watch } from "vue";
 import { BookOpen, ChevronDown, ExternalLink, Copy } from "@lucide/vue";
 import { detect } from "./sync/platform.js";
 const props = defineProps({ url: String });
-const expanded = ref(false),
-  provider = ref("gitee"),
+const expanded = defineModel({ default: false });
+const provider = ref("gitee"),
   copied = ref(""),
   root = ref();
 const github = computed(() => provider.value === "github");
@@ -18,7 +18,7 @@ watch(
   },
   { immediate: true },
 );
-defineExpose({ open: () => (expanded.value = true) });
+
 function toggle() {
   expanded.value = !expanded.value;
   if (expanded.value)
