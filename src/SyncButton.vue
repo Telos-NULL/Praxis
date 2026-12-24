@@ -4,7 +4,6 @@ import {
   Cloud,
   CloudOff,
   RefreshCw,
-  Check,
   ArrowUp,
   LockKeyhole,
   KeyRound,
@@ -60,12 +59,23 @@ onBeforeUnmount(stop);
       class="mark"
       :key="state"
     >
+      <svg
+        v-if="state === 'ok'"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="3"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M4 12 L9 17 L20 6" />
+      </svg>
       <component
-        v-if="state !== 'error'"
+        v-else-if="state !== 'error'"
         :is="
           {
             busy: RefreshCw,
-            ok: Check,
             pending: ArrowUp,
             locked: LockKeyhole,
             auth: KeyRound,
