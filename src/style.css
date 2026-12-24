@@ -786,7 +786,7 @@ button.fuzzy {
   justify-content: flex-start;
   background: var(--soft);
   color: var(--green);
-  border-radius: 0;
+  border-radius: 12px;
 }
 .guide-head span {
   margin-left: auto;
@@ -1046,9 +1046,10 @@ dialog.bind-dialog {
 }
 .sync-toggle {
   width: 100%;
-  padding: 14px 0 0;
-  border-top: 1px solid var(--line);
-  border-radius: 0;
+  position: relative;
+  margin-top: 18px;
+  padding: 12px 14px;
+  border-radius: 12px;
 }
 .sync-toggle[aria-expanded="true"] svg {
   transform: rotate(90deg);
@@ -1090,4 +1091,105 @@ section.unbound {
 html:has(.picker-panel[open]) {
   overflow: hidden;
   scrollbar-gutter: stable;
+}
+
+.sync-toggle::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -9px;
+  height: 1px;
+  background: var(--line);
+}
+.manage summary,
+.guide-body summary {
+  padding: 12px 14px;
+  border-radius: 12px;
+  list-style: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.manage summary::-webkit-details-marker,
+.guide-body summary::-webkit-details-marker {
+  display: none;
+}
+:is(.manage, .guide-body details) > summary::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border: solid currentColor;
+  border-width: 2px 2px 0 0;
+  transform: rotate(45deg);
+  margin-right: 4px;
+}
+:is(.manage, .guide-body details)[open] > summary::after {
+  transform: rotate(135deg);
+}
+:is(.manage, .guide-body details)[open] > summary,
+.sync-toggle[aria-expanded="true"],
+.guide-head[aria-expanded="true"],
+.manage summary:hover,
+.guide-body summary:hover {
+  background: var(--soft);
+  color: var(--green);
+}
+.guide-head:not(:hover):not([aria-expanded="true"]) {
+  background: transparent;
+  color: var(--ink);
+}
+:is(.sync-toggle, .guide-head, .manage summary, .guide-body summary):active {
+  transform: scale(0.993);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .fx :is(.sync-toggle, .guide-head, .manage summary, .guide-body summary),
+  .fx summary::after {
+    transition:
+      background 0.16s,
+      color 0.16s,
+      transform 0.16s;
+  }
+}
+dialog.tool-sheet {
+  width: min(540px, 94vw);
+  overscroll-behavior: contain;
+}
+.tool-sheet h2 {
+  margin: 0;
+}
+.tool-sheet > .spread:first-of-type,
+.tool-sheet > .spread {
+  margin-bottom: 14px;
+}
+html:has(.tool-sheet[open]) {
+  overflow: hidden;
+}
+@media (max-width: 700px) {
+  dialog.tool-sheet {
+    inset: auto 0 0;
+    margin: 0;
+    max-width: none;
+    width: 100%;
+    border-radius: 22px 22px 0 0;
+    padding: 0 18px calc(20px + env(safe-area-inset-bottom));
+  }
+  .sheet-grip {
+    padding: 13px;
+    touch-action: none;
+  }
+  .sheet-grip:after {
+    content: "";
+    display: block;
+    width: 42px;
+    height: 4px;
+    border-radius: 9px;
+    background: var(--line);
+    margin: auto;
+  }
+  .tool-sheet input,
+  .tool-sheet textarea {
+    font-size: 16px;
+  }
 }

@@ -62,6 +62,8 @@ import {
 } from "./memory.js";
 import { provide } from "vue";
 import SelectMenu from "./SelectMenu.vue";
+import BankLibrary from "./BankLibrary.vue";
+import TransferDialog from "./TransferDialog.vue";
 import SyncButton from "./SyncButton.vue";
 import { navigation } from "./navigation.js";
 import Recall from "./Recall.vue";
@@ -535,13 +537,96 @@ function readFile(e, fn) {
   e.target.value = "";
   if (f) fn(f);
 }
-function openFile(file) {
+const sheet = ref(""),
+  sheetDialog = ref();
+let gripY;
+function gripStart(e) {
+  gripY = e.clientY;
+  e.target.setPointerCapture(e.pointerId);
+}
+function gripEnd(e) {
+  if (e.clientY - gripY > 65) dismissSheet();
+}
+function outsideSheet(e) {
+  if (e.target !== sheetDialog.value) return;
+  const r = e.target.getBoundingClientRect();
+  if (
+    e.clientX < r.left ||
+    e.clientX > r.right ||
+    e.clientY < r.top ||
+    e.clientY > r.bottom
+  )
+    dismissSheet();
+}
+let afterSheet;
+function showSheet(type) {
+  if (
+    sheet.value ||
+    !routes.openMenu(() => {
+      sheetDialog.value?.close();
+      sheet.value = "";
+      menuOpen.value = false;
+      const action = afterSheet;
+      afterSheet = null;
+      if (action) nextTick(action);
+    })
+  )
+    return;
+  menuOpen.value = true;
+  sheet.value = type;
+  nextTick(() => sheetDialog.value?.showModal());
+}
+function dismissSheet(action) {
+  if (!sheet.value || afterSheet) return;
+  afterSheet = action || (() => {});
+  window.history.back();
+}
+async function transferBinding(info, value, options) {
+  if (syncing.value) throw Error("请等待当前同步完成");
+  if (options.remember && options.local && options.local.length < 10)
+    throw Error("本地密码至少 10 个字符");
+  if (bound.value && bound.value.identity !== info.identity) {
+    await forget(true);
+    if (bound.value) throw Error("未更换绑定");
+  }
+  const previous = [
+    remember.value,
+    usePassword.value,
+    config.value.auto,
+    boardEnabled.value,
+  ];
+  syncing.value = "正在绑定";
+  try {
+    remember.value = options.remember;
+    usePassword.value = options.remember && !!options.local;
+    pass.value = options.local;
+    config.value.auto = options.auto;
+    boardEnabled.value = options.board;
+    await storeBinding(info, value);
+  } catch (e) {
+    [remember.value, usePassword.value, config.value.auto, boardEnabled.value] =
+      previous;
+    throw e;
+  } finally {
+    pass.value = "";
+    syncing.value = "";
+  }
+  message("仓库绑定成功");
+  sync();
+}
+function openFile(file, source) {
   safe("正在校验题库", async () => {
     const p = await job("parse", { file });
+    p.source = source;
     target.value =
+      (source &&
+        active.value.find((s) => s.bank.source?.id === source.id)?.b) ||
       active.value.find((s) =>
-        p.meta[7] ? s.b === p.meta[7] : name(s) === p.meta[0],
-      )?.b || "";
+        p.meta[7]
+          ? s.b === p.meta[7] || (source && name(s) === p.meta[0])
+          : name(s) === p.meta[0],
+      )?.b ||
+      "";
     strategy.value = target.value ? "更新" : "新建";
     idx.value = 0;
     if (page.value !== 1) {
@@ -563,11 +648,19 @@ function exportBook(s) {
     ),
   );
 }
-async function saveBook(meta, qs, b = uid(), parent = "") {
+async function saveBook(meta, qs, b = uid(), parent = "", source = undefined) {
   meta = [...meta];
   meta[7] = b;
   const parts = await job("save", { qs });
-  await insert([event(b, "bank", { meta, parts, parent, count: qs.length })]);
+  await insert([
+    event(b, "bank", {
+      meta,
+      parts,
+      parent,
+      count: qs.length,
+      ...(source ? { source } : {}),
+    }),
+  ]);
   await reload(b);
   changed();
   previewFile = null;
@@ -577,8 +670,8 @@ async function saveBook(meta, qs, b = uid(), parent = "") {
 }
 function commit() {
   safe("正在分片保存", async () => {
-    let { qs, meta } = preview.value;
-    if (strategy.value === "新建") return saveBook(meta, qs);
+    let { qs, meta, source } = preview.value;
+    if (strategy.value === "新建") return saveBook(meta, qs, uid(), "", source);
     const s = active.value.find((x) => x.b === target.value);
     if (!s) throw Error("请选择目标题库");
     const old = await loadParts(s.bank.parts),
@@ -637,6 +730,7 @@ function commit() {
       [...next, ...keep],
       s.b,
       s.bank.id,
+      strategy.value === "追加" ? undefined : source,
     );
   });
 }
@@ -1326,7 +1420,7 @@ async function sync(manual = true, force = false) {
   if (
     !bound.value ||
     !token.value ||
-    (!manual && (!config.value.auto || blocked))
+    (!manual && (sheet.value === "transfer" || !config.value.auto || blocked))
   )
     return;
   if (syncing.value) {
@@ -1483,6 +1577,7 @@ function restoreVersion(s, id) {
     record(
       event(s.b, "bank", {
         meta: v.meta,
+        ...(v.source ? { source: v.source } : {}),
         parts: v.parts,
         count: v.count,
         parent: s.bank.id,
@@ -1554,6 +1649,40 @@ const chapterStats = computed(() => {
       @dragover.prevent
       @drop.prevent="openFile($event.dataTransfer.files[0])"
     >
+      <dialog
+        v-if="sheet"
+        ref="sheetDialog"
+        class="bind-dialog tool-sheet"
+        :aria-label="sheet === 'library' ? '公共题库' : '仓库转移'"
+        @cancel.prevent="dismissSheet()"
+        @click="outsideSheet"
+      >
+        <div
+          class="sheet-grip"
+          @pointerdown="gripStart"
+          @pointerup="gripEnd"
+        ></div>
+        <BankLibrary
+          v-if="sheet === 'library'"
+          :active="active"
+          :online="online"
+          @close="dismissSheet()"
+          @import="(file, source) => dismissSheet(() => openFile(file, source))"
+        />
+        <TransferDialog
+          v-else
+          :bound="bound"
+          :token="token"
+          :auto="config.auto"
+          :pending="pending"
+          :count="catalog.length"
+          :save="transferBinding"
+          @close="dismissSheet()"
+          @space="switchSpace()"
+          @sync="dismissSheet(() => sync())"
+          @unlock="dismissSheet(tapCloud)"
+        />
+      </dialog>
       <BindDialog
         v-if="confirmation"
         :info="confirmation"
@@ -1651,12 +1780,15 @@ const chapterStats = computed(() => {
             <h2>
               {{ active.length ? "添加新题库" : "把你的题库，变成每日练习" }}
             </h2>
-            <p>下载模板，填入题目和答案，再将文件拖到这里。</p>
+            <p>从公共题库中选择，或拖入自己的 Excel 文件。</p>
             <div class="row">
-              <a class="primary" href="./Praxis_题库导入模板.xlsx" download
+              <button class="primary" @click="showSheet('library')">
+                <Library />导入已有题库
+              </button>
+              <a class="outline" href="./Praxis_题库导入模板.xlsx" download
                 ><FileSpreadsheet />下载 Excel 模板</a
               ><label class="outline"
-                ><Plus />导入题库<input
+                ><Plus />本地导入<input
                   type="file"
                   accept=".xlsx"
                   @change="readFile($event, openFile)"
@@ -2185,6 +2317,9 @@ const chapterStats = computed(() => {
             </button>
           </template>
           <p v-else>绑定个人仓库，在多台设备间同步题库和学习进度。</p>
+          <button v-if="!bound" class="outline" @click="showSheet('transfer')">
+            导入转移密令
+          </button>
           <button
             class="sync-toggle spread"
             aria-label="展开或收起同步设置"
@@ -2195,6 +2330,14 @@ const chapterStats = computed(() => {
           </button>
           <Transition name="fold"
             ><div v-if="settingsOpen" class="sync-body">
+              <button
+                v-if="bound"
+                class="sync-toggle spread"
+                :disabled="!!syncing"
+                @click="showSheet('transfer')"
+              >
+                仓库转移<ChevronRight />
+              </button>
               <SyncGuide
                 :model-value="guideOpen"
                 @update:model-value="toggleGuide"

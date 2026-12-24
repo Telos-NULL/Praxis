@@ -1,3 +1,4 @@
+import { libraryPlugin } from "./scripts/build-bank-index.js";
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 import { VitePWA } from "vite-plugin-pwa";
@@ -22,6 +23,7 @@ export default defineConfig({
     : "/",
   plugins: [
     vue(),
+    libraryPlugin(),
     {
       name: "version",
       generateBundle() {
@@ -46,6 +48,7 @@ export default defineConfig({
       },
       workbox: {
         cleanupOutdatedCaches: true,
+        globIgnores: ["banks/**"],
         globPatterns: ["**/*.{js,css,html,svg,webmanifest,xlsx}"],
       },
     }),

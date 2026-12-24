@@ -60,7 +60,7 @@ async function open(width) {
 const click = (t) => p.getByText(t, { exact: true }).first().click();
 async function settings() {
   await click("我的");
-  const toggle = p.locator("#cloud .sync-toggle");
+  const toggle = p.locator("#cloud > .sync-toggle");
   if ((await toggle.getAttribute("aria-expanded")) === "false")
     await toggle.click();
 }
@@ -265,6 +265,35 @@ try {
   await click("解锁并同步");
   await settings();
   await p.locator("button.cloud[data-state=ok]").waitFor();
+  await click("仓库转移");
+  await p
+    .getByPlaceholder("转移密码（至少 12 个字符）")
+    .fill("test-key-only-123");
+  await p.getByPlaceholder("再次输入转移密码").fill("test-key-only-123");
+  await click("生成加密转移密令");
+  await click("复制密令");
+  const ticket = await p.evaluate(() => window.copied);
+  assert.ok(
+    ticket.startsWith("PRAXIS-T1.") && !ticket.includes("github_pat_test"),
+  );
+  await p.goBack();
+  await p.locator(".tool-sheet").waitFor({ state: "detached" });
+  p = await open(390);
+  await click("我的");
+  await click("导入转移密令");
+  await p.locator(".transfer textarea").fill(ticket);
+  await p.getByPlaceholder("输入转移密码").fill("wrong password");
+  await click("解密并验证仓库");
+  await p.getByText("密码错误或密令已损坏").waitFor();
+  await p.getByPlaceholder("输入转移密码").fill("test-key-only-123");
+  await click("解密并验证仓库");
+  await p.locator(".transfer").getByLabel("记住访问令牌").uncheck();
+  await click("确认绑定并同步");
+  await p.locator("button.cloud[data-state=ok]").waitFor();
+  await click("首页");
+  await p.getByText("综合测试", { exact: true }).last().waitFor();
+  assert.deepEqual(await inspectCredentials(), [null, null]);
+  console.log("encrypted cross-context transfer passed");
   console.log("browser sync, cross-device queue and backup ok");
 } catch (e) {
   console.log((await p.locator("body").innerText()).slice(0, 390), e.stack);
