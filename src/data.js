@@ -26,6 +26,10 @@ export const database = openDB(spaceName, 2, {
 export async function insert(events, pending = true, position) {
   const db = await database,
     tx = db.transaction(["events", "queue", "settings"], "readwrite");
+  await writeEvents(tx, events, pending, position);
+  await tx.done;
+}
+export async function writeEvents(tx, events, pending = false, position) {
   const settings = tx.objectStore("settings"),
     last = await settings.get("checkpointKey");
   if (last && events.some((e) => indexedDB.cmp([e.time, e.id], last) <= 0)) {
@@ -50,7 +54,6 @@ export async function insert(events, pending = true, position) {
     tx.objectStore("events").put(e, e.id);
     if (pending) tx.objectStore("queue").put(e, e.id);
   }
-  await tx.done;
 }
 export async function hash(s) {
   return Array.from(
@@ -79,7 +82,8 @@ export async function saveParts(qs) {
 }
 export async function loadParts(parts) {
   const db = await database;
-  return (await Promise.all(parts.map((h) => db.get("parts", h)))).flat();
+  const tx = db.transaction("parts");
+  return (await Promise.all(parts.map((h) => tx.store.get(h)))).flat();
 }
 export function event(b, type, data = {}) {
   return { ...data, id: uid(), b, type, time: Date.now() };

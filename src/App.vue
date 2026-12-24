@@ -289,20 +289,39 @@ function message(t) {
   }, 5500);
 }
 let cancelJob;
-function job(op, args = {}, progress = () => {}) {
+let idleWorker, idleTimer;
+function job(op, args = {}, progress = () => {}, signal, committed) {
+  signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const w = new Worker(new URL("./worker.js", import.meta.url), {
-      type: "module",
-      name: spaceName,
-    });
+    const w =
+      (op === "sync" && idleWorker) ||
+      new Worker(new URL("./worker.js", import.meta.url), {
+        type: "module",
+        name: spaceName,
+      });
+    if (op === "sync") {
+      clearTimeout(idleTimer);
+      idleWorker = null;
+    }
+    const cancel = () => w.postMessage({ cancel: true });
+    signal?.addEventListener("abort", cancel, { once: true });
     if (op === "parse")
       cancelJob = () => {
         w.terminate();
         reject(Error("已取消导入"));
       };
     w.onmessage = ({ data }) => {
+      if (data.committed) return committed(data.committed);
       if (data.step) return progress(data.step);
-      w.terminate();
+      signal?.removeEventListener("abort", cancel);
+      if (op === "sync" && !data.error) {
+        w.onmessage = w.onerror = null;
+        idleWorker = w;
+        idleTimer = setTimeout(() => {
+          w.terminate();
+          idleWorker = null;
+        }, 30000);
+      } else w.terminate();
       data.error
         ? reject(
             Object.assign(Error(data.error), {
@@ -313,6 +332,7 @@ function job(op, args = {}, progress = () => {}) {
         : resolve(data.result);
     };
     w.onerror = (e) => {
+      signal?.removeEventListener("abort", cancel);
       w.terminate();
       reject(Error(e.message || "后台任务异常"));
     };
@@ -353,14 +373,23 @@ async function chooseBank(s) {
   explicitBank = true;
   await select(s);
 }
-let bankSelection = 0;
+let bankSelection = 0,
+  loadedParts,
+  loadedRows;
 async function select(s, preferred) {
   const request = ++bankSelection;
   const ready = () => request === bankSelection;
   current.value = s?.b || "";
   if (!localStorage[bankKey]) localStorage[bankKey] = current.value;
-  const rows = s ? await loadParts(s.bank.parts) : [];
+  const key = JSON.stringify(s?.bank.parts);
+  const rows = s
+    ? key === loadedParts
+      ? loadedRows
+      : await loadParts(s.bank.parts)
+    : [];
   if (!ready()) return;
+  loadedParts = key;
+  loadedRows = rows;
   questions.value = rows.filter((q) => !s.aliases.has(q.id));
   plan.value = { ...s?.plan };
   query.value = chapter.value = kind.value = "";
@@ -585,6 +614,7 @@ function canLeave(r) {
       return false;
   }
   if (playing.value && session.value && !saving.value) persist();
+  if (pending.value) sync(false);
   return true;
 }
 let renderId = 0;
@@ -1421,6 +1451,16 @@ watch(
 const online = ref(navigator.onLine);
 window.addEventListener("online", () => (online.value = true));
 window.addEventListener("offline", () => (online.value = false));
+const paused = ref(false),
+  canStop = ref(false),
+  boardBusy = ref(false);
+let activeSync, background;
+function stopSync() {
+  if (!activeSync) return;
+  syncing.value = "正在停止";
+  followup = false;
+  activeSync.abort();
+}
 const cloudState = computed(() =>
   syncing.value
     ? "busy"
@@ -1434,7 +1474,7 @@ const cloudState = computed(() =>
             : "auth"
           : conflict.value
             ? "error"
-            : pending.value
+            : paused.value || pending.value
               ? "pending"
               : lastSync.value
                 ? "ok"
@@ -1448,7 +1488,7 @@ const syncLabel = computed(
       offline: "离线",
       locked: "等待解锁",
       auth: "未授权",
-      pending: "待同步",
+      pending: paused.value ? "已停止" : "待同步",
       error: "同步失败",
       ok: "已同步",
     })[cloudState.value],
@@ -1479,17 +1519,22 @@ const recent = computed(() => {
 const cloudSummary = computed(
   () =>
     ({
-      busy: "正在同步学习记录…",
+      busy: canStop.value ? "点击停止同步" : "正在同步学习记录…",
       empty: "绑定个人仓库",
       offline: "进度已保存在本地",
       locked: "点击解锁",
       auth: "点击授权",
-      pending: pending.value ? pending.value + " 条记录待上传" : "点击立即同步",
+      pending: paused.value
+        ? "点击继续同步"
+        : pending.value
+          ? pending.value + " 条记录待上传"
+          : "点击立即同步",
       error: blocked ? "请检查同步设置" : "点击重试",
       ok: recent.value + " · 点击立即同步",
     })[cloudState.value],
 );
 function tapCloud() {
+  if (activeSync) return stopSync();
   if (!loaded.value || syncing.value) return;
   if (!online.value) return message("当前离线，进度已保存在本地");
   if (cloudState.value === "locked") {
@@ -1759,7 +1804,10 @@ async function changeAuto(e) {
   config.value.auto = e.target.checked;
   if (!bound.value) return;
   await (await db).put("settings", { ...config.value }, "config");
-  if (config.value.auto) sync(false);
+  if (config.value.auto) {
+    paused.value = false;
+    sync(false);
+  }
 }
 async function setBoard(e) {
   if (
@@ -1771,6 +1819,7 @@ async function setBoard(e) {
     return;
   }
   boardEnabled.value = e.target.checked;
+  if (!boardEnabled.value) background?.abort();
   if (!bound.value) return;
   const d = await db;
   await d.put("settings", boardEnabled.value, "board-enabled");
@@ -1779,7 +1828,7 @@ async function setBoard(e) {
 }
 let retryAt = 0;
 async function sync(manual = true, force = false) {
-  if (!manual && Date.now() < retryAt) return;
+  if (!manual && (paused.value || Date.now() < retryAt)) return;
   if (
     !bound.value ||
     !token.value ||
@@ -1805,6 +1854,13 @@ async function sync(manual = true, force = false) {
     await (await db).put("settings", false, "board-enabled");
   }
   if (syncing.value) return;
+  paused.value = false;
+  clearTimeout(uploadTimer);
+  firstPending = 0;
+  background?.abort();
+  const controller = new AbortController();
+  activeSync = controller;
+  canStop.value = true;
   syncing.value = "连接中";
   lastAttempt = Date.now();
   retryAt = 0;
@@ -1822,15 +1878,73 @@ async function sync(manual = true, force = false) {
       allowPublic: b.public,
       publicBoard: b.public && force,
     };
-    stats.value = await lock(async () => {
+    let notify;
+    const saved = new Promise((resolve) => {
+      notify = resolve;
+    });
+    const done = lock(async () => {
       const d = await db;
       if ((await d.get("settings", "space")) !== b.identity)
         throw Error("绑定已变更，请重新打开网页");
       if (opts.board) await d.put("settings", true, "overwrite-confirmed");
-      return job("sync", { config: opts }, (step) => (syncing.value = step));
-    });
+      const recent = await d.get("settings", "last-success");
+      if (
+        !manual &&
+        recent >= lastAttempt &&
+        Date.now() - recent < 10000 &&
+        !(await d.count("queue"))
+      )
+        return null;
+      return job(
+        "sync",
+        { config: opts },
+        (step) => {
+          if (activeSync === controller && !controller.signal.aborted)
+            syncing.value = step;
+        },
+        controller.signal,
+        (result) => {
+          background = controller;
+          boardBusy.value = true;
+          activeSync = null;
+          canStop.value = false;
+          notify(result);
+        },
+      );
+    }, controller.signal);
+    const result = await Promise.race([saved, done]);
+    if (!result) {
+      lastSync.value = await (await db).get("settings", "last-success");
+      pending.value = await (await db).count("queue");
+      return true;
+    }
+    stats.value = result;
+    if (background === controller)
+      done
+        .then(
+          (final) => {
+            if (
+              background === controller &&
+              bound.value?.identity === b.identity
+            ) {
+              stats.value = final;
+              boardTime.value = final.boardTime;
+            }
+          },
+          () => {
+            if (background === controller)
+              stats.value = { ...result, boardStatus: "看板待重试" };
+          },
+        )
+        .finally(() => {
+          if (background === controller) {
+            background = null;
+            boardBusy.value = false;
+          }
+        });
     lastSync.value = Date.now();
     await (await db).put("settings", lastSync.value, "last-success");
+    channel.postMessage({ synced: lastSync.value, space: b.identity });
     boardTime.value = stats.value.boardTime;
     syncStatus.value = "已同步";
     blocked = false;
@@ -1844,6 +1958,13 @@ async function sync(manual = true, force = false) {
     }
     return true;
   } catch (e) {
+    if (controller.signal.aborted) {
+      paused.value = true;
+      conflict.value = "";
+      syncStatus.value = "已停止";
+      message("已停止同步，进度保存在本地。点击云朵继续");
+      return false;
+    }
     conflict.value = e.message;
     blocked =
       [401, 403, 404].includes(e.status) ||
@@ -1869,6 +1990,8 @@ async function sync(manual = true, force = false) {
     }
     if (manual || blocked) message(e.message);
   } finally {
+    activeSync = null;
+    canStop.value = false;
     syncing.value = "";
     if (followup) {
       followup = false;
@@ -1886,13 +2009,25 @@ async function unlockSaved() {
   await connect();
   if (!token.value) openCloud();
 }
-let uploadTimer;
+let uploadTimer,
+  firstPending = 0;
 function scheduleUpload() {
   clearTimeout(uploadTimer);
-  uploadTimer = setTimeout(() => sync(false), 12000);
+  firstPending ||= Date.now();
+  uploadTimer = setTimeout(
+    () => sync(false),
+    Math.min(8000, firstPending + 60000 - Date.now()),
+  );
 }
 let refreshTimer;
 channel.onmessage = async ({ data }) => {
+  if (data?.synced) {
+    if (bound.value?.identity === data.space) {
+      lastSync.value = data.synced;
+      pending.value = await (await db).count("queue");
+    }
+    return;
+  }
   if (data === "access") {
     token.value = "";
     await readBinding();
@@ -1911,7 +2046,7 @@ onMounted(async () => {
   loaded.value = true;
   sync(false);
   window.addEventListener("focus", () => {
-    if (Date.now() - lastAttempt > 15000) sync(false);
+    if (Date.now() - lastAttempt > 30000) sync(false);
   });
   window.addEventListener("offline", () => {
     if (bound.value) syncStatus.value = "离线 · 已保存";
@@ -1928,7 +2063,8 @@ onMounted(async () => {
   setInterval(() => sync(false), 120000);
   window.addEventListener("online", () => sync(false));
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden || pending.value) sync(false);
+    if (document.hidden ? pending.value : Date.now() - lastAttempt > 30000)
+      sync(false);
   });
 });
 function remove(s) {
@@ -2150,6 +2286,7 @@ watch(frame, async (key) => {
         </nav>
         <div class="row">
           <SyncButton
+            :data-board-busy="boardBusy || undefined"
             :state="cloudState"
             :label="syncLabel"
             :summary="cloudSummary"
@@ -3014,6 +3151,23 @@ watch(frame, async (key) => {
             @toggle="openSettings"
             @transfer="showSheet('transfer')"
           >
+            <button v-if="canStop" class="outline" @click="stopSync">
+              停止同步
+            </button>
+            <button
+              v-else-if="paused && bound"
+              class="outline"
+              @click="tapCloud"
+            >
+              继续同步
+            </button>
+            <button
+              v-else-if="boardBusy"
+              class="outline"
+              @click="background?.abort()"
+            >
+              停止看板更新
+            </button>
             <Transition name="fold"
               ><div v-if="settingsOpen" class="sync-body">
                 <div v-if="bound" class="connection">
@@ -3188,7 +3342,12 @@ watch(frame, async (key) => {
                     · 待上传 {{ pending }} 条</small
                   >
                   <p v-if="stats">
-                    请求 {{ stats.requests }} 次 · 上传 {{ stats.sent }} B ·
+                    数据同步 {{ stats.elapsedMs }} ms · 请求
+                    {{ stats.dataRequests }} 次 · 峰值批量
+                    {{ stats.parallel || 0 }} · 重试 {{ stats.retries || 0 }} 次
+                  </p>
+                  <p v-if="stats">
+                    含看板共 {{ stats.requests }} 次 · 上传 {{ stats.sent }} B ·
                     下载 {{ stats.received }} B
                   </p>
                 </details>

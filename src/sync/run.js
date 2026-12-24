@@ -1,5 +1,11 @@
 import { client, detect } from "./platform.js";
-import { database, insert, hash, readProjection, loadParts } from "../data.js";
+import {
+  database,
+  writeEvents,
+  hash,
+  readProjection,
+  loadParts,
+} from "../data.js";
 import { dayKey } from "../memory.js";
 import { bankReport, renderBoard, publishBoard } from "./board.js";
 const root = "praxis-v3/manifest.json",
@@ -35,11 +41,14 @@ export async function sync(
     publicBoard = false,
   },
   report,
+  signal,
+  committed,
 ) {
+  const started = performance.now();
   const db = await database,
     provider = detect(url),
     stats = { pulled: 0, requests: 0, sent: 0, received: 0 };
-  const api = client(provider, url, token, branch, { stats, report });
+  const api = client(provider, url, token, branch, { stats, report, signal });
   const info = await api.check();
   if (provider === "github" && info.repo.toLowerCase() === "telos-null/praxis")
     throw Error("请使用独立的数据仓库，不能绑定网页源码仓库");
@@ -60,24 +69,30 @@ export async function sync(
     await db.put("settings", bytes, space + ":" + h);
   };
   const queue = await db.getAll("queue");
+  const tipKey = space + ":tip",
+    tip = await db.get("settings", tipKey);
+  async function batches(keys, fn) {
+    for (let i = 0; i < keys.length;) {
+      signal?.throwIfAborted();
+      const group = keys.slice(i, i + api.parallel());
+      stats.parallel = Math.max(stats.parallel || 0, group.length);
+      await Promise.all(group.map(fn));
+      i += group.length;
+    }
+  }
   async function download(h, table) {
     if (!/^[a-f0-9]{64}$/.test(h)) throw Error("分片标识错误");
-    if (await db.getKey(table, h)) return;
+    const key = table === "blocks" ? "pending/" + h : h;
+    if (await db.getKey(table, key)) return;
     const f = await api.read(path(h));
     if (!f) throw Error("远端分片缺失，已停止同步");
     const rows = await unpack(f.text, h);
+    signal?.throwIfAborted();
     await size(h, f.text);
-    if (table === "blocks") {
-      for (const e of rows)
-        if (e.parts) for (const part of e.parts) await download(part, "parts");
-      await insert(rows, false);
-      stats.pulled += rows.length;
-      await db.put(table, [...new Set(rows.flatMap((e) => e.parts || []))], h);
-    } else {
-      await db.put(table, rows, h);
-    }
+    await db.put(table, rows, key);
   }
   async function upload(h, rows) {
+    signal?.throwIfAborted();
     const key = space + ":" + h;
     if (await db.getKey("settings", key)) return;
     const text = await pack(rows);
@@ -93,92 +108,156 @@ export async function sync(
     await size(h, text);
   }
   for (let attempt = 0; attempt < 3; attempt++) {
-    const f = await api.read(root);
-    let revision = f?.sha;
     const prev = await db.get("settings", "head");
-    if (!f && prev) throw Error("远端索引已消失，暂停写入");
-    const index = f ? JSON.parse(f.text) : { schema: 3, blocks: [] };
-    if (index.schema !== 3 || !Array.isArray(index.blocks))
-      throw Error("不支持的远端索引");
-    index.pages ||= [];
-    if (
+    const unchanged =
+      !attempt &&
+      !queue.length &&
       prev &&
-      (index.pages.length < prev.pages.length ||
-        prev.pages.some((h, i) => index.pages[i] !== h))
-    )
-      throw Error("远端历史回退，已停止写入");
-    let unseen = [];
-    for (const h of index.pages.slice(prev?.pages.length || 0)) {
-      if (!/^[a-f0-9]{64}$/.test(h)) throw Error("分页索引无效");
-      const page = await api.read(path(h));
-      if (!page) throw Error("远端分页缺失");
-      unseen.push(...(await unpack(page.text, h)));
-    }
-    unseen.push(...index.blocks);
-    const known = new Set(unseen);
-    if (prev?.blocks.some((h, i) => unseen[i] !== h))
-      throw Error("检测到远端历史回退，已停止写入");
-    for (const h of unseen.slice(prev?.blocks.length || 0))
-      await download(h, "blocks");
-    for (const e of queue)
-      if (e.parts)
-        for (const h of e.parts) await upload(h, await db.get("parts", h));
-    let added = [],
-      references = new Map();
-    for (let i = 0; i < queue.length; i += 256) {
-      const rows = queue.slice(i, i + 256),
-        h = await hash(JSON.stringify(rows));
-      if (!known.has(h)) {
-        await upload(h, rows);
-        references.set(h, [...new Set(rows.flatMap((e) => e.parts || []))]);
-        added.push(h);
-        index.blocks.push(h);
+      info.head &&
+      tip?.head === info.head &&
+      tip.revision;
+    const f = unchanged ? null : await api.read(root);
+    let revision = unchanged || f?.sha;
+    let index = prev;
+    if (!unchanged) {
+      if (!f && prev) throw Error("远端索引已消失，暂停写入");
+      index = f ? JSON.parse(f.text) : { schema: 3, blocks: [] };
+      if (index.schema !== 3 || !Array.isArray(index.blocks))
+        throw Error("不支持的远端索引");
+      index.pages ||= [];
+      if (
+        prev &&
+        (index.pages.length < prev.pages.length ||
+          prev.pages.some((h, i) => index.pages[i] !== h))
+      )
+        throw Error("远端历史回退，已停止写入");
+      let unseen = [];
+      const pages = index.pages.slice(prev?.pages.length || 0);
+      const lists = new Map();
+      await batches(pages, async (h) => {
+        if (!/^[a-f0-9]{64}$/.test(h)) throw Error("分页索引无效");
+        const page = await api.read(path(h));
+        if (!page) throw Error("远端分页缺失");
+        lists.set(h, await unpack(page.text, h));
+      });
+      for (const h of pages) unseen.push(...lists.get(h));
+      unseen.push(...index.blocks);
+      const known = new Set(unseen);
+      if (prev?.blocks.some((h, i) => unseen[i] !== h))
+        throw Error("检测到远端历史回退，已停止写入");
+      const incoming = unseen.slice(prev?.blocks.length || 0);
+      const pendingIds = new Set(queue.map((e) => e.id));
+      const references = new Map(),
+        parts = new Set();
+      await batches(incoming, async (h) => {
+        if (await db.getKey("blocks", h)) return;
+        await download(h, "blocks");
+        const rows = await db.get("blocks", "pending/" + h);
+        const refs = new Set();
+        for (const row of rows) {
+          pendingIds.delete(row.id);
+          for (const part of row.parts || []) {
+            refs.add(part);
+            parts.add(part);
+          }
+        }
+        references.set(h, [...refs]);
+      });
+      await batches([...parts], (h) => download(h, "parts"));
+      const outgoing = queue.filter((e) => pendingIds.has(e.id));
+      for (const e of outgoing)
+        for (const h of e.parts || [])
+          if (!(await db.getKey("settings", space + ":" + h)))
+            await upload(h, await db.get("parts", h));
+      const added = [];
+      for (let i = 0; i < outgoing.length; i += 256) {
+        const rows = outgoing.slice(i, i + 256),
+          h = await hash(JSON.stringify(rows));
+        if (!known.has(h)) {
+          await upload(h, rows);
+          references.set(h, [...new Set(rows.flatMap((e) => e.parts || []))]);
+          added.push(h);
+          index.blocks.push(h);
+        }
       }
-    }
-    if (added.length || !f) {
-      while (index.blocks.length >= 256) {
-        const page = index.blocks.splice(0, 256),
-          h = await hash(JSON.stringify(page));
-        await upload(h, page);
-        index.pages.push(h);
+      if (added.length || !f) {
+        while (index.blocks.length >= 256) {
+          const page = index.blocks.splice(0, 256),
+            h = await hash(JSON.stringify(page));
+          await upload(h, page);
+          index.pages.push(h);
+        }
+        try {
+          revision = await api.write(
+            root,
+            JSON.stringify(index),
+            f?.sha,
+            "同步 Praxis 学习记录",
+          );
+        } catch (e) {
+          if (attempt < 2 && [400, 409, 422].includes(e.status)) continue;
+          throw e;
+        }
       }
+
+      signal?.throwIfAborted();
+      const tx = db.transaction(
+        ["queue", "settings", "blocks", "events"],
+        "readwrite",
+      );
       try {
-        revision = await api.write(
-          root,
-          JSON.stringify(index),
-          f?.sha,
-          "同步 Praxis 学习记录",
+        const staged = tx.objectStore("blocks");
+        for (const h of incoming) {
+          if (!references.has(h)) continue;
+          const rows = await staged.get("pending/" + h);
+          await writeEvents(tx, rows);
+          stats.pulled += rows.length;
+          staged.put(references.get(h), h);
+          staged.delete("pending/" + h);
+        }
+        const settings = tx.objectStore("settings"),
+          blocks = tx.objectStore("blocks");
+        const totals = (await settings.get("objectTotals")) || {
+          count: 0,
+          bytes: 0,
+        };
+        const objects = new Set();
+        for (const h of [...incoming, ...added]) {
+          objects.add(h);
+          for (const part of references.get(h) || (await blocks.get(h)) || [])
+            objects.add(part);
+        }
+        await Promise.all(
+          [...objects].map(async (h) => {
+            const [exists, n] = await Promise.all([
+              settings.getKey("counted/" + h),
+              settings.get(space + ":" + h),
+            ]);
+            if (exists) return;
+            totals.bytes += n || 0;
+            totals.count++;
+            settings.put(true, "counted/" + h);
+          }),
         );
+        settings.put(totals, "objectTotals");
+        for (const e of queue) tx.objectStore("queue").delete(e.id);
+        for (const h of added)
+          tx.objectStore("blocks").put(references.get(h), h);
+        tx.objectStore("settings").put(index, "head");
+        if (info.head && f && !added.length && !attempt)
+          settings.put({ head: info.head, revision }, tipKey);
+        else settings.delete(tipKey);
+        await tx.done;
       } catch (e) {
-        if (attempt < 2 && [400, 409, 422].includes(e.status)) continue;
+        try {
+          tx.abort();
+        } catch {}
+        await tx.done.catch(() => {});
         throw e;
       }
-    }
-    const refsToAdd = unseen.slice(prev?.blocks.length || 0);
-    const tx = db.transaction(["queue", "settings", "blocks"], "readwrite");
-    const settings = tx.objectStore("settings"),
-      blocks = tx.objectStore("blocks");
-    const totals = (await settings.get("objectTotals")) || {
-      count: 0,
-      bytes: 0,
-    };
-    const objects = new Set();
-    for (const h of [...refsToAdd, ...added]) {
-      objects.add(h);
-      for (const part of references.get(h) || (await blocks.get(h)) || [])
-        objects.add(part);
-    }
-    for (const h of objects) {
-      if (await settings.getKey("counted/" + h)) continue;
-      totals.bytes += (await settings.get(space + ":" + h)) || 0;
-      totals.count++;
-      settings.put(true, "counted/" + h);
-    }
-    settings.put(totals, "objectTotals");
-    for (const e of queue) tx.objectStore("queue").delete(e.id);
-    for (const h of added) tx.objectStore("blocks").put(references.get(h), h);
-    tx.objectStore("settings").put(index, "head");
-    await tx.done;
+    } else stats.unchanged = true;
+    stats.elapsedMs = Math.round(performance.now() - started);
+    stats.dataRequests = stats.requests;
     try {
       const cached = await db.get("settings", "board-cache");
       stats.boardTime = cached?.time;
@@ -188,7 +267,12 @@ export async function sync(
       }
       const day = dayKey(Date.now()),
         now = Date.now();
-      if (!force && !manual && cached?.day === day && !cached.retry) {
+      if (
+        !force &&
+        (!manual || unchanged) &&
+        cached?.day === day &&
+        !cached.retry
+      ) {
         if (cached.sha === revision) {
           stats.boardStatus = "无变化";
           return stats;
@@ -211,12 +295,15 @@ export async function sync(
           return stats;
         }
       }
+      if (!force) committed?.({ ...stats, boardStatus: "后台更新中" });
+      signal?.throwIfAborted();
       report?.("更新个人学习看板");
       if (await db.count("queue")) throw Error("有新作答，等待下次同步");
       const states = await readProjection(db);
       if (await db.count("queue")) throw Error("有新作答，等待下次同步");
       const banks = [];
       for (const s of states) {
+        signal?.throwIfAborted();
         if (s.deleted || s.archived) continue;
         const qs = await loadParts(s.bank.parts);
         banks.push({ ...bankReport(s, qs, day), s });
@@ -238,7 +325,9 @@ export async function sync(
         "board-cache",
       );
     } catch (e) {
-      stats.boardStatus = "看板待重试 · " + e.message;
+      stats.boardStatus = signal?.aborted
+        ? "看板已停止，待重试"
+        : "看板待重试 · " + e.message;
       await db
         .put("settings", { retry: true, time: stats.boardTime }, "board-cache")
         .catch(() => {});

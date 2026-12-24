@@ -1,11 +1,46 @@
+import { createHash } from "node:crypto";
+import { gzipSync, gunzipSync } from "node:zlib";
+import { setTimeout as wait } from "node:timers/promises";
 import { chromium } from "@playwright/test";
 import { preview } from "vite";
 import { workbook } from "../src/book.js";
 import { rows } from "./core.test.js";
 import assert from "node:assert/strict";
-const server = await preview({ preview: { host: "127.0.0.1", port: 23519 } });
+const server = await preview({
+  preview: { host: "127.0.0.1", port: process.env.GITEE ? 23518 : 23519 },
+});
 const browser = await chromium.launch({ channel: "msedge" });
 const files = new Map();
+let stress = false,
+  inflight = 0,
+  peak = 0;
+let interrupt = "",
+  reached,
+  heads = false,
+  requests = 0;
+const manifest = "praxis-v3/manifest.json";
+const index = () =>
+  JSON.parse(Buffer.from(files.get(manifest).content, "base64"));
+async function interrupted(stage) {
+  interrupt = stage;
+  const hit = new Promise((resolve) => {
+    reached = resolve;
+  });
+  const running = sync();
+  await Promise.race([
+    hit,
+    running.then(() => {
+      throw Error("未触发中断");
+    }),
+  ]);
+  const previous = index();
+  if (stage === "write") await p.locator("button.cloud").click();
+  else await click("停止同步");
+  await click("继续同步");
+  await running;
+  assert.deepEqual(index(), previous);
+  console.log(stage, "cancel/resume ok");
+}
 let boardError = false,
   isPublic = false;
 let seq = 0,
@@ -21,6 +56,14 @@ async function open(width) {
       key = new URL(req.url()).pathname.split("/contents/")[1];
     let status = 200,
       json = { id: 12, private: !isPublic, default_branch: "main" };
+    requests++;
+    if (stress && req.method() === "GET" && key?.includes("/objects/")) {
+      peak = Math.max(peak, ++inflight);
+      await wait(190);
+      inflight--;
+    }
+    if (heads && req.url().includes("/branches/main"))
+      json = { commit: { sha: String(seq).padStart(40, "0") } };
     if (req.url().includes("/branches?")) json = [{ name: "main" }];
     if (key) {
       const old = files.get(key);
@@ -40,6 +83,20 @@ async function open(width) {
           json = { content: f };
         }
       }
+    }
+    if (
+      (interrupt === "write" &&
+        key === manifest &&
+        req.method() !== "GET" &&
+        status === 200 &&
+        index().blocks.length) ||
+      (interrupt === "read" &&
+        key?.includes("/objects/") &&
+        req.method() === "GET")
+    ) {
+      interrupt = "";
+      reached();
+      return;
     }
     await r.fulfill({ status, json });
   });
@@ -104,8 +161,17 @@ async function sync() {
     assert.equal(seq, start);
 
     await click("确认绑定并同步");
-  } else await p.locator("button.cloud").click();
+  } else {
+    // The previous success is still visible while the local permission check runs.
+    const started = p.context().waitForEvent("request", {
+      predicate: (req) => /\/branches\/main/.test(req.url()),
+      timeout: 8000,
+    });
+    await p.locator("button.cloud").click();
+    await started;
+  }
   await p.locator("button.cloud[data-state=ok]").waitFor();
+  await p.locator("button.cloud[data-board-busy]").waitFor({ state: "hidden" });
   await p.waitForFunction(
     () =>
       document.body.innerText.includes("已同步") &&
@@ -138,7 +204,7 @@ try {
   await p.getByText(/2 \/ 5/).waitFor();
   await click("结束练习");
   await p.getByText(/累计 1 次作答/).waitFor();
-  await sync();
+  await interrupted("write");
   const readme = () =>
     Buffer.from(files.get("README.md").content, "base64").toString();
   assert.match(readme(), /综合测试/);
@@ -172,7 +238,7 @@ try {
   assert.ok(!readme().includes("我的说明"));
   console.log("uploaded", files.size);
   const b = (p = await open(390));
-  await sync();
+  await interrupted("read");
   await p.getByText("综合测试", { exact: true }).last().waitFor();
   assert.ok(await p.evaluate(() => document.body.scrollWidth <= innerWidth));
   await click("顺序练习");
@@ -185,6 +251,13 @@ try {
   await click("统计");
   await p.getByText(/累计 2 次作答/).waitFor();
   assert.equal(conflict, false);
+  heads = true;
+  await sync();
+  requests = 0;
+  await sync();
+  assert.equal(requests, 2);
+  heads = false;
+  console.log("unchanged sync only 2 requests");
   const before = seq;
   files.delete("README.md");
   isPublic = true;
@@ -219,6 +292,7 @@ try {
   await p.locator("button.cloud").click();
   await request;
   await p.locator("button.cloud[data-state=ok]").waitFor();
+  await p.locator("button.cloud[data-board-busy]").waitFor({ state: "hidden" });
   assert.equal(await p.evaluate(() => history.state.index), beforeSync);
   await p.locator(".option").first().click();
   await click("下一题");
@@ -251,6 +325,7 @@ try {
   await p.reload();
   await settings();
   await p.locator("button.cloud[data-state=ok]").waitFor();
+  await p.locator("button.cloud[data-board-busy]").waitFor({ state: "hidden" });
   assert.deepEqual(await inspectCredentials(), ["device", false]);
   await p.getByLabel("记住访问令牌").uncheck();
   await p.getByText(/仅当前页面使用/).waitFor();
@@ -269,12 +344,14 @@ try {
     .fill(process.env.GITEE ? "test" : "github_pat_test");
   await click("保存并同步");
   await p.locator("button.cloud[data-state=ok]").waitFor();
+  await p.locator("button.cloud[data-board-busy]").waitFor({ state: "hidden" });
   assert.deepEqual(await inspectCredentials(), ["password", null]);
   await p.reload();
   await p.locator("dialog input").fill("example-1234");
   await click("解锁并同步");
   await settings();
   await p.locator("button.cloud[data-state=ok]").waitFor();
+  await p.locator("button.cloud[data-board-busy]").waitFor({ state: "hidden" });
   await click("仓库转移");
   await p
     .getByPlaceholder("转移密码（至少 12 个字符）")
@@ -300,10 +377,71 @@ try {
   await p.locator(".transfer").getByLabel("记住访问令牌").uncheck();
   await click("确认绑定并同步");
   await p.locator("button.cloud[data-state=ok]").waitFor();
+  await p.locator("button.cloud[data-board-busy]").waitFor({ state: "hidden" });
   await click("首页");
   await p.getByText("综合测试", { exact: true }).last().waitFor();
   assert.deepEqual(await inspectCredentials(), [null, null]);
   console.log("encrypted cross-context transfer passed");
+  // Isolate the per-client concurrency measurement from other tabs' auto-sync.
+  for (const ctx of browser.contexts())
+    if (ctx !== p.context()) await ctx.close();
+  // A second device adds 4096 settings events in 16 independent objects.
+  const remote = index(),
+    pathFor = (h) => "praxis-v3/objects/" + h.slice(0, 2) + "/" + h + ".gz.txt";
+  const first = files.get(pathFor(remote.blocks[0]));
+  const bank = JSON.parse(
+    gunzipSync(
+      Buffer.from(Buffer.from(first.content, "base64").toString(), "base64"),
+    ),
+  ).find((e) => e.type === "bank");
+  const file = (text) => ({
+    sha: String(++seq),
+    type: "file",
+    content: Buffer.from(text).toString("base64"),
+  });
+  for (let i = 0; i < 16; i++) {
+    const raw = JSON.stringify(
+      Array.from({ length: 256 }, (_, j) => ({
+        b: bank.b,
+        type: "plan",
+        id: "test-" + i + "-" + j,
+        time: Date.now() + i * 256 + j,
+        plan: { daily: 30, review: 15 },
+      })),
+    );
+    const hash = createHash("sha256").update(raw).digest("hex");
+    files.set(pathFor(hash), file(gzipSync(raw).toString("base64")));
+    remote.blocks.push(hash);
+  }
+  files.set(manifest, file(JSON.stringify(remote)));
+  stress = true;
+  await sync();
+  assert.ok(
+    peak >= 2 && peak <= (process.env.GITEE ? 3 : 6),
+    "peak reads " + peak,
+  );
+  const countStress = await p.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const req = indexedDB.open(
+          localStorage.getItem("praxis-active") || "praxis-v3",
+        );
+        req.onerror = () => reject(req.error);
+        req.onsuccess = () => {
+          const db = req.result;
+          const count = db
+            .transaction("events")
+            .objectStore("events")
+            .count(IDBKeyRange.bound("test-", "test-~"));
+          count.onsuccess = () => {
+            resolve(count.result);
+            db.close();
+          };
+        };
+      }),
+  );
+  assert.equal(countStress, 4096);
+  console.log("4096 events merged, peak parallel reads", peak);
   console.log("browser sync, cross-device queue and backup ok");
 } catch (e) {
   console.log((await p.locator("body").innerText()).slice(0, 390), e.stack);

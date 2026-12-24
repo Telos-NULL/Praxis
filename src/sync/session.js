@@ -1,7 +1,8 @@
 import { client, detect } from "./platform.js";
 import { seal, unlock } from "../vault.js";
 import { database, spaceName } from "../data.js";
-export const lock = (fn) => navigator.locks.request(spaceName + "-sync", fn);
+export const lock = (fn, signal) =>
+  navigator.locks.request(spaceName + "-sync", { signal }, fn);
 export async function probe(url, branch, token, discover = false) {
   const platform = detect(url);
   if (!platform) throw Error("请填写 Gitee 或 GitHub 仓库的完整 HTTPS 地址");

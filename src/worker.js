@@ -19,7 +19,13 @@ async function run({ op, file, qs, meta, rows, config }) {
   if (op === "duplicates") return duplicates(await loadParts(config.parts));
   if (op === "export") return workbook(meta, rows || exportRows(qs));
   if (op === "save") return saveParts(qs);
-  if (op === "sync") return sync(config, (step) => postMessage({ step }));
+  if (op === "sync")
+    return sync(
+      config,
+      (step) => postMessage({ step }),
+      controller.signal,
+      (committed) => postMessage({ committed }),
+    );
   const db = await database;
   if (op === "project") return readProjection(db);
   if (op === "history") {
@@ -83,10 +89,17 @@ async function run({ op, file, qs, meta, rows, config }) {
     await insert(data.events);
   }
 }
+let controller;
 onmessage = async ({ data }) => {
+  if (data.cancel) {
+    controller?.abort();
+    return;
+  }
+  controller = new AbortController();
   try {
     postMessage({ result: await run(data) });
   } catch (e) {
+    controller.abort();
     postMessage({
       error: e.message,
       status: e.status,

@@ -29,9 +29,11 @@ export function transport(gitee, task) {
             ? [2, 100]
             : [4, 0]
           : gitee
-            ? [1, 200]
-            : [3, 0];
-  let next = 0;
+            ? [2, 80]
+            : [4, 0];
+  const baseGap = gap;
+  let streak = 0,
+    next = 0;
   async function pace() {
     task.signal?.throwIfAborted();
     const now = Date.now(),
@@ -56,10 +58,17 @@ export function transport(gitee, task) {
             if (temporary(e)) throw e;
           }
         }
-        return await primary();
+        const result = await primary();
+        if (mode === "auto" && ++streak >= 8) {
+          limit = Math.min(gitee ? 3 : 6, limit + 1);
+          gap = Math.max(baseGap, Math.floor(gap / 2));
+          streak = 0;
+        }
+        return result;
       } catch (e) {
         task.signal?.throwIfAborted();
         if (!temporary(e) || attempt >= 3 || e.retryAfter > 30000) throw e;
+        streak = 0;
         limit = 1;
         gap = Math.max(gap, gitee ? 400 : 200);
         const delay = Math.max(1000 * 2 ** attempt, e.retryAfter || 0);

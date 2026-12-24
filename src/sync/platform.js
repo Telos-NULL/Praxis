@@ -68,7 +68,7 @@ export function client(platform, input, token, branch = "", task = {}) {
             : suffix.startsWith("/contents?")
               ? "核对仓库根目录"
               : "读取 " + file;
-    if (!writing && file.startsWith("praxis-v3/")) await policy.pace();
+    if (!writing && file.startsWith("praxis-v3/objects/")) await policy.pace();
     task.signal?.throwIfAborted();
     const started = Date.now();
     try {
@@ -170,6 +170,12 @@ export function client(platform, input, token, branch = "", task = {}) {
     return [...seen];
   }
   async function check(discover = false) {
+    const probe =
+      !discover && branch.trim()
+        ? request("/branches/" + encodeURIComponent(branch.trim())).catch(
+            (error) => ({ error }),
+          )
+        : null;
     let info;
     try {
       info = await request();
@@ -192,12 +198,12 @@ export function client(platform, input, token, branch = "", task = {}) {
     // Only enumerate all branches during discovery, not on each scheduled sync.
     if (!discover && branch) {
       try {
-        const branchInfo = await request(
-          "/branches/" + encodeURIComponent(branch),
-        );
+        const branchInfo = await (probe ||
+          request("/branches/" + encodeURIComponent(branch)));
+        if (branchInfo?.error) throw branchInfo.error;
         if (/^[a-f0-9]{40,64}$/i.test(branchInfo?.commit?.sha))
           head = branchInfo.commit.sha;
-        return { ...result, branch };
+        return { ...result, branch, head };
       } catch (e) {
         if (![404, 409].includes(e.status)) throw e;
       }
@@ -323,6 +329,7 @@ export function client(platform, input, token, branch = "", task = {}) {
     }
   }
   return {
+    parallel: policy.parallel,
     initialize,
     check,
     read: (file) => policy.read(file, () => readFile(file, branch)),

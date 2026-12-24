@@ -125,6 +125,9 @@ try {
           await click("确认绑定并同步");
         }
         await p.locator("button.cloud[data-state=ok]").waitFor();
+        await p
+          .locator("button.cloud[data-board-busy]")
+          .waitFor({ state: "hidden" });
         await p.locator("#cloud .sync-toggle[aria-expanded=false]").waitFor();
         assert.ok(files.has("praxis-v3/manifest.json"));
         assert.equal(files.has("README.md"), scenario !== "public");
