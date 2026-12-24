@@ -28,6 +28,7 @@ export async function sync(
     branch,
     token,
     allowPublic,
+    expected,
     board = true,
     manual = false,
     force = false,
@@ -48,17 +49,12 @@ export async function sync(
   if (info.visibility !== "私有" && !allowPublic)
     throw Error("公共仓库会公开题目、答案与进度，请改用私有仓库或手动确认公开");
   const space = provider + "/" + info.repositoryId + "/" + info.branch;
-  const binding = await db.get("settings", "space");
-  if (binding && binding !== space)
-    throw Error(
-      "当前本地空间已绑定其他仓库。请使用独立浏览器配置切换，避免混传。",
-    );
-  await db.put("settings", space, "space");
-  await db.put(
-    "settings",
-    { repo: stats.repo, branch: info.branch, public: stats.public },
-    "bound",
-  );
+  if (
+    !expected ||
+    space !== expected ||
+    (await db.get("settings", "space")) !== space
+  )
+    throw Error("仓库身份或分支已变更，已停止同步");
   const size = async (h, text) => {
     const bytes = Math.floor((text.replace(/=+$/, "").length * 3) / 4);
     await db.put("settings", bytes, space + ":" + h);

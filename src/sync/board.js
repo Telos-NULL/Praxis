@@ -1,6 +1,4 @@
 import { summary, isDue } from "../memory.js";
-const A = "<!-- PRAXIS-DASHBOARD-START -->",
-  B = "<!-- PRAXIS-DASHBOARD-END -->";
 const rate = (n, d) => (d ? ((100 * n) / d).toFixed(1) + "%" : "—");
 const date = (t) => new Date(t).toISOString().slice(0, 16).replace("T", " ");
 const label = (s) =>
@@ -9,31 +7,15 @@ const label = (s) =>
     .join("")
     .replace(/[^\p{L}\p{N} ]/gu, (c) => "&#" + c.codePointAt(0) + ";");
 export function mergeReadme(old, body, now) {
-  const a = old.indexOf(A),
-    b = old.indexOf(B),
-    nl = old.includes("\r\n") ? "\r\n" : "\n";
-  if (
-    old.includes("PRAXIS-DASHBOARD-") &&
-    (a < 0 || b < a || old.split("PRAXIS-DASHBOARD-").length !== 3)
-  )
-    throw Error("README 看板标记不完整或重复，已保留原文");
-  const block = [
-    A,
-    "",
-    "## Praxis · 个人学习档案",
-    "",
-    "最近更新 " + date(now) + " UTC",
-    "",
-    body,
-    "",
-    B,
-  ]
-    .join("\n")
-    .replaceAll("\n", nl);
-  if (a < 0) return old + (old ? nl + nl : "") + block + nl;
-  const strip = (s) => s.replace(/最近更新 [^\n]+/, "");
-  if (strip(old.slice(a, b + B.length)) === strip(block)) return old;
-  return old.slice(0, a) + block + old.slice(b + B.length);
+  const text =
+    "# Praxis · 个人学习档案\n\n最近更新 " +
+    date(now) +
+    " UTC\n\n" +
+    body +
+    "\n";
+  const strip = (s) =>
+    s.replace(/^最近更新 \d{4}-\d\d-\d\d \d\d:\d\d UTC$/m, "");
+  return strip(old) === strip(text) ? old : text;
 }
 export function bankReport(s, qs, day) {
   const chapters = new Map(),
@@ -208,9 +190,9 @@ export function renderBoard(banks, day, storage) {
     "",
     "同步索引位于 [praxis-v3/manifest.json](./praxis-v3/manifest.json)，题库及记录保存在 praxis-v3/objects/。请勿手动修改或删除。",
     "",
-    "更换设备时，在「我的 → 云端同步」填写本仓库地址、同一分支和有效令牌，再点「立即同步」。请使用私有仓库，定期导出备份，不要把令牌写入文件。",
+    "更换设备时，在「我的 → 云端同步」填写本仓库地址、同一分支和有效令牌，点「绑定个人数据仓库」并确认同步。请使用私有仓库，定期导出备份，不要把令牌写入文件。",
     "",
-    "此区域由 Praxis 自动维护。个人说明请写在标记以外。",
+    "本文件由 Praxis 自动生成，更新时将整份覆盖。",
   );
   return lines.join("\n");
 }

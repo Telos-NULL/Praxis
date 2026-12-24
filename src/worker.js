@@ -61,6 +61,10 @@ onmessage = async ({ data }) => {
   try {
     postMessage({ result: await run(data) });
   } catch (e) {
-    postMessage({ error: e.message });
+    postMessage({
+      error: e.message,
+      status: e.status,
+      retryAfter: e.retryAfter,
+    });
   }
 };

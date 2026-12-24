@@ -938,3 +938,66 @@ button.fuzzy {
     margin-left: auto;
   }
 }
+
+#cloud fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.auth-row {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0;
+}
+.auth-row input {
+  flex: 1;
+  min-width: 0;
+}
+.pref {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 14px 0 5px;
+}
+.connection,
+.unbound {
+  background: var(--soft);
+  padding: 16px;
+  border-radius: 16px;
+  overflow-wrap: anywhere;
+  margin: 12px 0;
+}
+.connection a {
+  color: var(--green);
+}
+.manage {
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  padding-top: 14px;
+}
+.manage summary {
+  cursor: pointer;
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+dialog.bind-dialog {
+  inset: 0;
+  margin: auto;
+  width: min(460px, 92vw);
+  padding: 24px;
+  max-height: 85dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+}
+.bind-dialog::backdrop {
+  background: #06181880;
+}
+.bind-dialog .row,
+#cloud fieldset > .row {
+  margin-top: 18px;
+}

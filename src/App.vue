@@ -36,7 +36,18 @@ import {
 } from "./data.js";
 import { correct } from "./import.js";
 import { kinds, ABC, fields } from "./book.js";
-import { seal, unlock } from "./vault.js";
+import BindDialog from "./BindDialog.vue";
+import {
+  probe,
+  recover,
+  authorize,
+  clearAccess,
+  lock,
+  spaces,
+  switchSpace,
+} from "./sync/session.js";
+import { spaceName } from "./data.js";
+const bankKey = spaceName === "praxis-v3" ? "praxisV3Bank" : spaceName + "-bank";
 import { prefs, themes, useTheme } from "./theme.js";
 import { useUpdates } from "./updates.js";
 import {
@@ -60,7 +71,7 @@ const page = ref(0),
   notice = ref(""),
   busy = ref(""),
   catalog = shallowRef([]),
-  current = ref(localStorage.praxisV3Bank || ""),
+  current = ref(localStorage[bankKey] || ""),
   questions = shallowRef([]),
   tick = ref(0),
   preview = shallowRef(),
@@ -79,7 +90,7 @@ const page = ref(0),
   now = ref(Date.now()),
   plan = ref({}),
   syncing = ref(""),
-  syncStatus = ref("本地保存"),
+  syncStatus = ref("未绑定仓库"),
   pending = ref(0),
   token = ref(""),
   pass = ref(""),
@@ -91,7 +102,7 @@ const page = ref(0),
   stats = ref(),
   pendingRefresh = ref(false);
 const db = database,
-  channel = new BroadcastChannel("praxis-v3-updates");
+  channel = new BroadcastChannel(spaceName + "-updates");
 
 const bank = computed(() => catalog.value.find((s) => s.b === current.value)),
   active = computed(() =>
@@ -136,6 +147,9 @@ async function showHistory(x) {
 const safeUpdate = computed(
   () =>
     loaded.value &&
+    !confirmation.value &&
+    !promptUnlock.value &&
+    !editing.value &&
     !busy.value &&
     !preview.value &&
     !syncing.value &&
@@ -205,6 +219,7 @@ function job(op, args = {}, progress = () => {}) {
   return new Promise((resolve, reject) => {
     const w = new Worker(new URL("./worker.js", import.meta.url), {
       type: "module",
+      name: spaceName,
     });
     if (op === "parse")
       cancelJob = () => {
@@ -214,7 +229,14 @@ function job(op, args = {}, progress = () => {}) {
     w.onmessage = ({ data }) => {
       if (data.step) return progress(data.step);
       w.terminate();
-      data.error ? reject(Error(data.error)) : resolve(data.result);
+      data.error
+        ? reject(
+            Object.assign(Error(data.error), {
+              status: data.status,
+              retryAfter: data.retryAfter,
+            }),
+          )
+        : resolve(data.result);
     };
     w.onerror = (e) => {
       w.terminate();
@@ -243,7 +265,7 @@ async function reload(id = current.value) {
   pendingRefresh.value = false;
 }
 async function select(s) {
-  current.value = localStorage.praxisV3Bank = s?.b || "";
+  current.value = localStorage[bankKey] = s?.b || "";
   questions.value = s ? await loadParts(s.bank.parts) : [];
   plan.value = { ...s?.plan };
   query.value = chapter.value = kind.value = "";
@@ -283,7 +305,10 @@ async function select(s) {
 }
 function changed() {
   channel.postMessage("changed");
-  if (config.value.auto && pending.value >= 30) sync(false);
+  if (config.value.auto) {
+    if (pending.value >= 30) sync(false);
+    else scheduleUpload();
+  }
 }
 async function record(e) {
   writing.value++;
@@ -362,6 +387,7 @@ async function saveBook(meta, qs, b = uid(), parent = "") {
   await reload(b);
   changed();
   go(0);
+  sync(false);
   message("已保存 " + qs.length + " 道题");
 }
 function commit() {
@@ -746,82 +772,399 @@ function reset(type) {
     action(type);
   }
 }
-async function saveConfig() {
+const draft = ref(""),
+  remember = ref(true),
+  usePassword = ref(false),
+  editing = ref(false),
+  showToken = ref(false),
+  inspection = ref(),
+  confirmation = ref(),
+  lastSync = ref(),
+  guide = ref(),
+  management = ref(),
+  promptUnlock = ref(false),
+  conflict = ref(""),
+  authMode = computed(() =>
+    remember.value ? (usePassword.value ? "password" : "device") : "session",
+  );
+let retries = 0,
+  retryTimer,
+  lastAttempt = 0,
+  followup = false,
+  blocked = false;
+const syncLabel = computed(() =>
+  !bound.value
+    ? "未绑定仓库"
+    : !navigator.onLine && syncStatus.value !== "等待解锁"
+      ? "离线 · 已保存"
+      : !token.value
+        ? syncStatus.value
+        : blocked
+          ? syncStatus.value
+          : !config.value.auto
+            ? "手动同步"
+            : pending.value
+              ? "待同步"
+              : syncStatus.value,
+);
+async function openCloud(tutorial = false) {
+  go(4);
+  await nextTick();
+  if (tutorial) guide.value?.open();
+  document.getElementById("cloud")?.scrollIntoView({ block: "start" });
+}
+function cancelEdit() {
+  draft.value = pass.value = "";
+  showToken.value = editing.value = false;
+  inspection.value = confirmation.value = null;
+  remember.value = !!vault.value;
+  usePassword.value =
+    vault.value?.mode === "password" || !!(vault.value && !vault.value.mode);
+}
+watch(
+  [() => config.value.url, () => config.value.branch, draft],
+  () => (inspection.value = null),
+);
+async function readBinding() {
   const d = await db;
-  if (pass.value && token.value) {
-    vault.value = await seal(token.value, pass.value);
-    await d.put("settings", vault.value, "vault");
-    pass.value = "";
-  } else if (pass.value && vault.value) {
-    token.value = await unlock(vault.value, pass.value);
-    pass.value = "";
-  }
-  await d.put("settings", JSON.parse(JSON.stringify(config.value)), "config");
-}
-async function setBoard(e) {
-  boardEnabled.value = e.target.checked;
-  await (await db).put("settings", boardEnabled.value, "board-enabled");
-}
-async function sync(manual = true, force = false) {
-  if (syncing.value || (!manual && (!token.value || !config.value.auto)))
-    return;
-  syncing.value = "检查云端";
-  try {
-    if (manual) await saveConfig();
-    const configCopy = {
-      ...config.value,
-      token: token.value,
-      board: boardEnabled.value,
-      manual,
-      force,
-    };
-    const run = async () => {
-      try {
-        return await job(
-          "sync",
-          { config: configCopy },
-          (step) => (syncing.value = step),
-        );
-      } catch (e) {
-        if (
-          manual &&
-          e.message.startsWith("公共仓库") &&
-          confirm(e.message + "。确认本次同步？")
-        ) {
-          const publicBoard =
-            force &&
-            confirm(
-              "还要公开 README 学习看板吗？将展示题库名、章节名、学习进度和考试统计。取消则仅同步数据。",
-            );
-          return job("sync", {
-            config: { ...configCopy, allowPublic: true, publicBoard },
-          });
-        }
-        throw e;
+  promptUnlock.value = false;
+  const b = await d.get("settings", "bound");
+  const identity = await d.get("settings", "space");
+  bound.value = b && identity ? { ...b, identity } : null;
+  config.value = bound.value
+    ? {
+        url: b.repo,
+        branch: b.branch,
+        auto: (await d.get("settings", "config"))?.auto ?? true,
       }
-    };
-    stats.value = await navigator.locks.request("praxis-v3-sync", run);
-    bound.value = {
-      repo: stats.value.repo,
-      branch: stats.value.branch,
-      public: stats.value.public,
-    };
-    boardTime.value = stats.value.boardTime;
-    syncStatus.value = "已同步 " + new Date().toLocaleTimeString();
-    pending.value = await (await db).count("queue");
-    if (!stats.value.pulled) return;
-    if (session.value && page.value === 2) pendingRefresh.value = true;
-    else await reload();
-    channel.postMessage("changed");
+    : { url: "", branch: "", auto: true };
+  vault.value = await d.get("settings", "vault");
+  boardEnabled.value =
+    !bound.value?.public &&
+    ((await d.get("settings", "board-enabled")) ?? true);
+  boardTime.value = (await d.get("settings", "board-cache"))?.time;
+  lastSync.value = await d.get("settings", "last-success");
+  cancelEdit();
+  if (!bound.value) {
+    remember.value = true;
+    syncStatus.value = "未绑定仓库";
+    return;
+  }
+  if (!vault.value) {
+    syncStatus.value = "等待授权";
+    remember.value = false;
+    return;
+  }
+  if (vault.value.mode !== "device") {
+    syncStatus.value = "等待解锁";
+    promptUnlock.value = true;
+    return;
+  }
+  try {
+    token.value = await recover(vault.value, "", identity);
+    syncStatus.value = "已授权";
   } catch (e) {
-    syncStatus.value = "同步失败";
+    syncStatus.value = "请重新授权";
+    editing.value = true;
+    message(e.message);
+  }
+}
+async function connect(test = false) {
+  if (syncing.value) return;
+  let run = false;
+  syncing.value = "检查连接";
+  try {
+    let value = draft.value.trim() || token.value;
+    if (!value && vault.value && pass.value)
+      value = await recover(vault.value, pass.value, bound.value.identity);
+    if (!value) throw Error("请输入访问令牌或解锁已保存的令牌");
+    const info = await probe(config.value.url, config.value.branch, value);
+    inspection.value = info;
+    if (test) {
+      message("读取成功，未写入仓库");
+      return;
+    }
+    if (!bound.value) {
+      confirmation.value = info;
+      return;
+    }
+    if (info.identity !== bound.value.identity)
+      throw Error("仓库身份发生变化，请重新绑定");
+    if (info.public && !bound.value.public) {
+      blocked = true;
+      syncStatus.value = "仓库已公开";
+      throw Error("仓库已变为公共，已暂停同步。请恢复私有或重新绑定。");
+    }
+    if (!(await acceptOverwrite(info))) return;
+    await storeBinding(info, value);
+    run = true;
+  } catch (e) {
     message(e.message);
   } finally {
     syncing.value = "";
   }
+  if (run) await sync();
+}
+async function acceptOverwrite(info) {
+  if (
+    info.public ||
+    !boardEnabled.value ||
+    (await (await db).get("settings", "overwrite-confirmed"))
+  )
+    return true;
+  return confirm(
+    "新版学习看板将整份覆盖 " +
+      info.repo +
+      " 的 " +
+      info.branch +
+      " 分支 README.md。确认启用？取消后请关闭看板再连接。",
+  );
+}
+async function storeBinding(info, value) {
+  const mode = authMode.value;
+  const board = !info.public && boardEnabled.value;
+  vault.value = await lock(() =>
+    authorize(
+      info,
+      value,
+      mode,
+      pass.value,
+      config.value.auto,
+      board,
+      bound.value?.identity,
+    ),
+  );
+  bound.value = info;
+  config.value = {
+    url: info.repo,
+    branch: info.branch,
+    auto: config.value.auto,
+  };
+  boardEnabled.value = board;
+  token.value = value;
+  blocked = false;
+  conflict.value = "";
+  promptUnlock.value = false;
+  cancelEdit();
+  channel.postMessage("access");
+  syncStatus.value = "已授权";
+}
+async function bind() {
+  const info = confirmation.value;
+  confirmation.value = null;
+  syncing.value = "正在绑定";
+  try {
+    await storeBinding({ ...info }, draft.value.trim());
+    message("已绑定 " + info.repo);
+  } catch (e) {
+    message(e.message);
+    return;
+  } finally {
+    syncing.value = "";
+  }
+  await sync();
+}
+async function forget(remove = false) {
+  if (syncing.value) return;
+  if (
+    remove &&
+    pending.value &&
+    token.value &&
+    confirm("还有待上传记录。先同步再解绑？")
+  ) {
+    await sync();
+    if (pending.value) return;
+  }
+  if (
+    remove &&
+    !confirm(
+      "解除绑定将清除本机令牌与连接设置，保留本地和远端数据。再次绑定会上传全部本地记录。确认解绑？",
+    )
+  )
+    return;
+  await lock(() => clearAccess(remove));
+  retryAt = 0;
+  clearTimeout(retryTimer);
+  token.value = "";
+  stats.value = null;
+  blocked = false;
+  conflict.value = "";
+  await readBinding();
+  channel.postMessage("access");
+  pending.value = await (await db).count("queue");
+  message(
+    remove ? "已解除绑定，本地题库已保留" : "已清除本机令牌，仓库仍然绑定",
+  );
+}
+async function changeRemember(e) {
+  remember.value = e.target.checked;
+  if (!bound.value) return;
+  if (!remember.value) {
+    await lock(() => clearAccess());
+    vault.value = null;
+    usePassword.value = false;
+    pass.value = "";
+    channel.postMessage("access");
+    message(
+      token.value
+        ? "已删除本机密文和密钥，当前页面仍可同步"
+        : "已删除本机密文和密钥",
+    );
+  } else if (token.value && !usePassword.value) {
+    try {
+      if (!(await acceptOverwrite(bound.value))) {
+        remember.value = false;
+        return;
+      }
+      await storeBinding({ ...bound.value }, token.value);
+      message("访问令牌已加密保存");
+    } catch (e) {
+      remember.value = false;
+      message(e.message);
+    }
+  } else editing.value = true;
+}
+async function changeAuto(e) {
+  config.value.auto = e.target.checked;
+  if (!bound.value) return;
+  await (await db).put("settings", { ...config.value }, "config");
+  if (config.value.auto) sync(false);
+}
+async function setBoard(e) {
+  if (
+    e.target.checked &&
+    bound.value &&
+    !confirm("启用后将整份覆盖绑定分支的 README.md，确认启用？")
+  ) {
+    e.target.checked = false;
+    return;
+  }
+  boardEnabled.value = e.target.checked;
+  const d = await db;
+  await d.put("settings", boardEnabled.value, "board-enabled");
+  if (bound.value && boardEnabled.value)
+    await d.put("settings", true, "overwrite-confirmed");
+}
+let retryAt = 0;
+async function sync(manual = true, force = false) {
+  if (!manual && Date.now() < retryAt) return;
+  if (
+    !bound.value ||
+    !token.value ||
+    (!manual && (!config.value.auto || blocked))
+  )
+    return;
+  if (syncing.value) {
+    if (!manual) followup = true;
+    return;
+  }
+  if (!navigator.onLine) {
+    syncStatus.value = "离线 · 已保存";
+    return;
+  }
+  if (
+    force &&
+    !boardEnabled.value &&
+    !confirm("本次将整份覆盖仓库 README.md，确认继续？")
+  )
+    return;
+  if (!(await acceptOverwrite(bound.value))) {
+    boardEnabled.value = false;
+    await (await db).put("settings", false, "board-enabled");
+  }
+  if (syncing.value) return;
+  syncing.value = "连接中";
+  lastAttempt = Date.now();
+  retryAt = 0;
+  clearTimeout(retryTimer);
+  try {
+    const b = bound.value;
+    const opts = {
+      url: b.repo,
+      branch: b.branch,
+      expected: b.identity,
+      token: token.value,
+      board: boardEnabled.value,
+      manual,
+      force,
+      allowPublic: b.public,
+      publicBoard: b.public && force,
+    };
+    stats.value = await lock(async () => {
+      const d = await db;
+      if ((await d.get("settings", "space")) !== b.identity)
+        throw Error("绑定已变更，请重新打开网页");
+      if (opts.board) await d.put("settings", true, "overwrite-confirmed");
+      return job("sync", { config: opts }, (step) => (syncing.value = step));
+    });
+    lastSync.value = Date.now();
+    await (await db).put("settings", lastSync.value, "last-success");
+    boardTime.value = stats.value.boardTime;
+    syncStatus.value = "已同步";
+    blocked = false;
+    retries = 0;
+    conflict.value = "";
+    pending.value = await (await db).count("queue");
+    if (stats.value.pulled) {
+      if (session.value && page.value === 2) pendingRefresh.value = true;
+      else await reload();
+      channel.postMessage("changed");
+    }
+  } catch (e) {
+    conflict.value = e.message;
+    blocked =
+      [401, 403, 404].includes(e.status) ||
+      /公开|身份|已变更|已删除|分支不存在|回退|校验失败|索引已消失/.test(
+        e.message,
+      );
+    syncStatus.value =
+      e.status === 401 ? "令牌失效" : blocked ? "同步暂停" : "同步失败";
+    if (e.status === 401) {
+      token.value = "";
+      editing.value = true;
+    }
+    if (!blocked && config.value.auto) {
+      const delay = Math.max(
+        e.retryAfter || 0,
+        Math.min(1800000, 30000 * 2 ** Math.min(6, retries++)),
+      );
+      retryAt = Date.now() + delay;
+      retryTimer = setTimeout(() => {
+        retryAt = 0;
+        sync(false);
+      }, delay);
+    }
+    if (manual || blocked) message(e.message);
+  } finally {
+    syncing.value = "";
+    if (followup) {
+      followup = false;
+      if (!conflict.value && pending.value) sync(false);
+    }
+  }
+}
+
+async function migrate() {
+  await forget(true);
+  if (!bound.value) openCloud();
+}
+async function unlockSaved() {
+  promptUnlock.value = false;
+  await connect();
+  if (!token.value) openCloud();
+}
+let uploadTimer;
+function scheduleUpload() {
+  clearTimeout(uploadTimer);
+  uploadTimer = setTimeout(() => sync(false), 12000);
 }
 let refreshTimer;
-channel.onmessage = () => {
+channel.onmessage = async ({ data }) => {
+  if (data === "access") {
+    token.value = "";
+    await readBinding();
+    return;
+  }
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => {
     if (session.value && page.value === 2) pendingRefresh.value = true;
@@ -830,13 +1173,16 @@ channel.onmessage = () => {
 };
 onMounted(async () => {
   const d = await db;
-  bound.value = await d.get("settings", "bound");
-  boardEnabled.value = (await d.get("settings", "board-enabled")) ?? true;
-  boardTime.value = (await d.get("settings", "board-cache"))?.time;
-  config.value = (await d.get("settings", "config")) || config.value;
-  vault.value = await d.get("settings", "vault");
+  await readBinding();
   await reload();
   loaded.value = true;
+  sync(false);
+  window.addEventListener("focus", () => {
+    if (Date.now() - lastAttempt > 15000) sync(false);
+  });
+  window.addEventListener("offline", () => {
+    if (bound.value) syncStatus.value = "离线 · 已保存";
+  });
   setInterval(() => {
     if (
       !exam.value &&
@@ -852,15 +1198,6 @@ onMounted(async () => {
     if (!document.hidden || pending.value) sync(false);
   });
 });
-async function forget() {
-  token.value = pass.value = "";
-  vault.value = null;
-  config.value.auto = false;
-  const d = await db;
-  await d.delete("settings", "vault");
-  await d.put("settings", { ...config.value }, "config");
-  message("已关闭自动同步并清除本机令牌");
-}
 function remove(s) {
   if (s.deleted || confirm("移入回收站？可以在题库页恢复。"))
     action("remove", { value: !s.deleted }, s);
@@ -910,8 +1247,8 @@ const chapterStats = computed(() => {
           </button>
         </nav>
         <div class="row">
-          <button @click="go(4)" class="cloud">
-            <Cloud />{{ syncing || syncStatus }}
+          <button @click="openCloud()" class="cloud">
+            <Cloud />{{ syncing || syncLabel }}
             <em v-if="pending">{{ pending }}</em></button
           ><button
             class="theme-cycle"
@@ -937,6 +1274,50 @@ const chapterStats = computed(() => {
       @dragover.prevent
       @drop.prevent="openFile($event.dataTransfer.files[0])"
     >
+      <BindDialog
+        v-if="confirmation"
+        :info="confirmation"
+        :mode="authMode"
+        :board="boardEnabled"
+        :auto="config.auto"
+        :count="catalog.length"
+        @accept="bind"
+        @cancel="confirmation = null"
+      />
+      <dialog
+        class="bind-dialog"
+        v-if="promptUnlock"
+        @vue:mounted="(v) => v.el.showModal()"
+        @cancel.prevent="promptUnlock = false"
+      >
+        <h3>解锁云端同步</h3>
+        <p>{{ bound?.repo }}</p>
+        <input
+          type="password"
+          placeholder="输入本地密码"
+          autocomplete="off"
+          v-model="pass"
+          @keyup.enter="unlockSaved"
+        />
+        <div class="row">
+          <button
+            @click="
+              promptUnlock = false;
+              pass = '';
+            "
+          >
+            暂用本地</button
+          ><button class="solid" @click="unlockSaved">解锁并同步</button>
+        </div>
+      </dialog>
+      <section class="unbound" v-if="page === 0 && loaded && !bound">
+        <b>尚未绑定个人数据仓库</b>
+        <p>题库和进度只保存在此浏览器，清除站点数据可能导致记录丢失。</p>
+        <div class="row">
+          <button @click="openCloud(true)">查看配置教程</button
+          ><button class="solid" @click="openCloud()">立即绑定</button>
+        </div>
+      </section>
       <div v-if="notice" role="status" class="toast">{{ notice }}</div>
       <div v-if="busy" class="toast">
         {{ busy }}…<button
@@ -1468,53 +1849,174 @@ const chapterStats = computed(() => {
             查看更新
           </button>
         </section>
-        <section>
-          <h3>云端同步　·　{{ syncStatus }}</h3>
-          <p>
-            使用已初始化的 Gitee 或 GitHub
-            私有仓库。首次同步会绑定本地空间。公共仓库会公开题目、答案和学习记录。
+        <section id="cloud">
+          <div class="spread">
+            <h3>云端同步 · {{ syncing || syncLabel }}</h3>
+            <small v-if="bound">{{
+              bound.public ? "公共仓库" : "私有仓库"
+            }}</small>
+          </div>
+          <p v-if="!bound">
+            选择已初始化的个人数据仓库。绑定后记住仓库和分支，令牌由你决定是否保存。
           </p>
-          <SyncGuide :url="config.url" />
-          <div class="form">
-            <input
-              v-model.trim="config.url"
-              placeholder="https://gitee.com/用户名/数据仓库"
-            /><input
-              v-model.trim="config.branch"
-              placeholder="分支（默认自动识别）"
-            /><input
-              type="password"
-              autocomplete="off"
-              v-model="token"
-              placeholder="仓库读写令牌，GitHub 使用细粒度令牌"
-            /><input
-              type="password"
-              autocomplete="off"
-              v-model="pass"
-              :placeholder="
-                vault
-                  ? '输入本地密码解锁令牌'
-                  : '可选，至少 10 位密码加密保存令牌'
-              "
-            />
-          </div>
-          <div class="row">
-            <label
-              ><input type="checkbox" v-model="config.auto" /> 自动同步</label
-            ><button class="solid" :disabled="!!syncing" @click="sync()">
-              <Cloud />{{ syncing || "立即同步" }}</button
-            >待上传 {{ pending }} 条<button
-              v-if="vault || token"
-              @click="forget"
+          <div v-else class="connection">
+            <a :href="bound.repo" target="_blank" rel="noopener noreferrer"
+              >{{ bound.repo }} ↗</a
             >
-              清除本机令牌
-            </button>
+            <p>
+              分支 {{ bound.branch }}　·　{{
+                vault
+                  ? usePassword
+                    ? "密码加密"
+                    : "设备加密"
+                  : token
+                    ? "仅本次授权"
+                    : "未保存令牌"
+              }}
+            </p>
+            <p>
+              最近同步
+              {{
+                lastSync ? new Date(lastSync).toLocaleString() : "尚未成功同步"
+              }}　·　待上传 {{ pending }} 条
+            </p>
+            <p v-if="conflict" class="bad">{{ conflict }}</p>
           </div>
+          <SyncGuide ref="guide" :url="config.url" />
+          <fieldset :disabled="!!syncing">
+            <template v-if="!bound">
+              <div class="form">
+                <input
+                  v-model.trim="config.url"
+                  placeholder="https://gitee.com/用户名/数据仓库"
+                  autocomplete="off"
+                />
+                <input
+                  v-model.trim="config.branch"
+                  placeholder="分支（自动识别）"
+                /></div
+            ></template>
+            <template v-if="!bound || !token || editing">
+              <div class="auth-row">
+                <input
+                  :type="showToken ? 'text' : 'password'"
+                  v-model="draft"
+                  autocomplete="off"
+                  placeholder="仓库访问令牌"
+                  aria-label="仓库访问令牌"
+                />
+                <button @click="showToken = !showToken">
+                  {{ showToken ? "隐藏" : "显示" }}
+                </button>
+              </div>
+            </template>
+            <label class="pref"
+              ><input
+                type="checkbox"
+                :checked="remember"
+                @change="changeRemember"
+              />记住访问令牌</label
+            >
+            <small>{{
+              remember
+                ? "在此浏览器加密保存。共用设备建议取消勾选。"
+                : "仅当前页面使用令牌，刷新后仍记住仓库。"
+            }}</small>
+            <div v-if="remember && (!bound || editing || !token)">
+              <label class="pref"
+                ><input
+                  type="checkbox"
+                  v-model="usePassword"
+                />使用本地密码加密（每次打开需解锁）</label
+              >
+              <input
+                v-if="usePassword"
+                type="password"
+                v-model="pass"
+                autocomplete="off"
+                :placeholder="
+                  vault ? '输入本地密码解锁' : '设置至少 10 个字符的密码'
+                "
+                @keyup.enter="connect()"
+              />
+            </div>
+            <label class="pref"
+              ><input
+                type="checkbox"
+                :checked="config.auto"
+                @change="changeAuto"
+              />自动同步</label
+            >
+            <template v-if="!bound">
+              <label class="pref"
+                ><input
+                  type="checkbox"
+                  :checked="boardEnabled"
+                  @change="setBoard"
+                />自动更新私有仓库 README（整份覆盖）</label
+              >
+              <p class="bad" v-if="pending">
+                绑定将合并并上传本地记录，包括 {{ pending }} 条待上传数据。
+              </p>
+            </template>
+            <p v-if="inspection">
+              可读取 {{ inspection.repo }} · {{ inspection.branch }} ·
+              {{ inspection.public ? "公共" : "私有" }} ·
+              {{ inspection.hasData ? "已有数据" : "未发现同步索引" }} ·
+              {{
+                inspection.hasReadme ? "已有 README" : "无 README"
+              }}。写入权限以实际同步为准。
+            </p>
+            <div class="row">
+              <button class="outline" @click="connect(true)">测试连接</button>
+              <button
+                v-if="!bound || editing || !token"
+                class="solid"
+                @click="connect()"
+              >
+                {{
+                  !bound
+                    ? "绑定个人数据仓库"
+                    : editing
+                      ? "保存并同步"
+                      : "连接并同步"
+                }}
+              </button>
+              <button v-else class="solid" @click="sync()">立即同步</button>
+              <button v-if="editing && token" @click="cancelEdit">
+                取消修改
+              </button>
+            </div>
+            <details v-if="bound" class="manage" ref="management">
+              <summary>管理仓库配置</summary>
+              <button @click="editing = true">更新令牌或加密方式</button>
+              <button v-if="vault || token" @click="forget()">
+                清除访问令牌
+              </button>
+              <button @click="forget(true)">解除绑定</button>
+              <button @click="migrate">更换仓库并迁移本地数据</button>
+            </details>
+            <details class="manage">
+              <summary>独立本地空间</summary>
+              <p>
+                使用新仓库的数据时可新建隔离空间，原空间仍保留在此设备。切换将重新加载页面。
+              </p>
+              <button
+                v-for="(n, i) in spaces()"
+                :disabled="n === spaceName"
+                @click="switchSpace(n)"
+              >
+                空间 {{ i + 1 }}{{ n === spaceName ? "（当前）" : "" }}
+              </button>
+              <button @click="switchSpace()">新建独立空间</button>
+            </details>
+          </fieldset>
+
           <p v-if="stats">
             请求 {{ stats.requests }} 次 · 上传 {{ stats.sent }} B · 下载
             {{ stats.received }} B
           </p>
-          <div class="board-settings">
+          <div class="board-settings" v-if="bound">
             <h3>个人仓库学习看板</h3>
             <label
               ><input
@@ -1529,7 +2031,7 @@ const chapterStats = computed(() => {
               {{
                 bound?.public
                   ? "公共仓库仅允许手动确认后生成。"
-                  : "展示题库名、章节和学习统计，保留自动区域外的文字。关闭后不会删除已有看板。"
+                  : "展示题库名、章节和学习统计，更新会整份覆盖此分支的 README.md。关闭后不会删除已有看板。"
               }}
             </p>
             <small v-if="boardTime"
@@ -1539,7 +2041,7 @@ const chapterStats = computed(() => {
             <div class="row">
               <button
                 class="outline"
-                :disabled="!!syncing"
+                :disabled="!!syncing || !token"
                 @click="sync(true, true)"
               >
                 立即更新看板

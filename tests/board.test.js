@@ -6,14 +6,16 @@ import {
   renderBoard,
   publishBoard,
 } from "../src/sync/board.js";
-test("保留用户文字、换行与时间，无变化不提交", () => {
+test("整份覆盖 README，内容不变不重复提交", () => {
   const original = "# 我的笔记\r\n内容";
-  const first = mergeReadme(original, "一", 0) + "\r\n末尾";
+  const first = mergeReadme(original, "一", 0);
   assert.equal(mergeReadme(first, "一", 86400000), first);
   const next = mergeReadme(first, "二", 86400000);
-  assert.ok(next.startsWith(original) && next.endsWith("末尾"));
-  assert.throws(() => mergeReadme(next + next, "", 0));
-  assert.throws(() => mergeReadme("<!-- PRAXIS-DASHBOARD-START -->", "", 0));
+  assert.ok(!next.includes("我的笔记") && next.endsWith("二\n"));
+  assert.equal(
+    mergeReadme("<!-- PRAXIS-DASHBOARD-START -->", "二", 86400000),
+    next,
+  );
 });
 test("并发编辑时基于最新文件重试，数据版本变化禁止写入", async () => {
   let writes = 0,
@@ -31,7 +33,8 @@ test("并发编辑时基于最新文件重试，数据版本变化禁止写入",
     },
   };
   await publishBoard(api, "学习记录", "root", "1", 0);
-  assert.match(text, /说明 新增笔记/);
+  assert.doesNotMatch(text, /新增笔记/);
+  assert.match(text, /学习记录/);
   assert.equal(writes, 2);
   revision = "2";
   await assert.rejects(publishBoard(api, "旧内容", "root", "1", 0));

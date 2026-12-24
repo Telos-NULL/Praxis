@@ -1,7 +1,14 @@
 import { remember } from "./memory.js";
 import { openDB } from "idb";
 export const uid = () => crypto.randomUUID();
-export const database = openDB("praxis-v3", 2, {
+const candidate =
+  typeof document === "undefined"
+    ? self.name
+    : localStorage.getItem("praxis-active");
+export const spaceName = /^praxis-v3-[a-f0-9-]{36}$/.test(candidate)
+  ? candidate
+  : "praxis-v3";
+export const database = openDB(spaceName, 2, {
   upgrade(db, old, version, tx) {
     if (!old)
       for (const n of ["events", "queue", "parts", "settings", "blocks"])
