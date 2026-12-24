@@ -13,7 +13,9 @@ export async function catalog() {
     if (data.version !== 1 || !Array.isArray(data.banks))
       throw Error("索引版本不支持");
     return data.banks.filter(
-      (b) => /^[a-f0-9]{64}$/.test(b.hash) && /^[^/\\]+\.xlsx$/i.test(b.file),
+      (b) =>
+        /^[a-f0-9]{64}$/.test(b.hash) &&
+        /^[^/\\]+\.(xlsx|praxis)$/i.test(b.file),
     );
   }
   try {
@@ -53,6 +55,15 @@ export async function downloadBank(b, signal) {
     await store?.delete(url);
     throw Error("文件校验失败，请刷新列表后重试");
   }
-  if (!old) await store?.put(url, new Response(data)).catch(() => {});
+  if (!old && store && data.byteLength <= 24e6) {
+    await store.put(url, new Response(data)).catch(() => {});
+    let size = 0;
+    for (const req of (await store.keys()).reverse()) {
+      if (req.url.endsWith("index.json")) continue;
+      const item = await store.match(req);
+      if (item) size += (await item.blob()).size;
+      if (size > 32e6) await store.delete(req);
+    }
+  }
   return new File([data], b.file);
 }

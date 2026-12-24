@@ -31,8 +31,23 @@ import {
   Layers,
 } from "@lucide/vue";
 import { database, event, insert, apply, loadParts, uid } from "./data.js";
+import BankEditor from "./BankEditor.vue";
+import Storage from "./Storage.vue";
+import Rich from "./Rich.vue";
+import Zoom from "./Zoom.vue";
+import { ids, refs } from "./assets.js";
+import {
+  credentials,
+  collect,
+  allIds,
+  mark,
+  scheduleTrim,
+  getImage,
+  protectedMedia,
+  dropImport,
+} from "./media.js";
 import { correct } from "./import.js";
-import { kinds, ABC, fields } from "./book.js";
+import { kinds, ABC } from "./book.js";
 import BindDialog from "./BindDialog.vue";
 import {
   probe,
@@ -169,10 +184,34 @@ async function showHistory(x) {
   logEntry = { id: uid(), data: record };
   routes.move({ ...snapshot(), log: logEntry.id });
 }
+const editor = shallowRef(null),
+  editorRef = ref(),
+  zoom = ref(),
+  groupName = computed(() => bank.value?.bank.meta[9] || "章节");
+credentials(() => ({ bound: bound.value, token: token.value }));
+provide("zoom", (h, list = [h]) => {
+  if (zoom.value) return;
+  const entry = { list, initial: list.indexOf(h) };
+  if (
+    !routes.openMenu(() => {
+      zoom.value = null;
+      menuOpen.value = false;
+    })
+  ) {
+    entry.nested = true;
+  }
+  zoom.value = entry;
+  menuOpen.value = true;
+});
+function closeZoom() {
+  if (zoom.value.nested) zoom.value = null;
+  else window.history.back();
+}
 const menuOpen = ref(false);
 const safeUpdate = computed(
   () =>
     loaded.value &&
+    !editor.value &&
     !menuOpen.value &&
     !confirmation.value &&
     !promptUnlock.value &&
@@ -250,7 +289,12 @@ const strategies = computed(() =>
     })),
 );
 const ranges = computed(() => {
-  const chapters = new Map(),
+  const chapters = new Map(
+      (bank.value?.bank.meta[10] || []).map((c) => [
+        c,
+        { label: c, value: c, count: 0 },
+      ]),
+    ),
     types = kinds.map((label, value) => ({ label, value, count: 0 })),
     rows = [];
   let chapterTotal = 0,
@@ -275,7 +319,7 @@ const ranges = computed(() => {
   return {
     rows,
     chapters: [
-      { label: "全部章节", value: "", count: chapterTotal },
+      { label: "全部" + groupName.value, value: "", count: chapterTotal },
       ...chapters.values(),
     ],
     types: [{ label: "全部题型", value: "", count: kindTotal }, ...types],
@@ -511,7 +555,12 @@ async function select(s, preferred) {
         const oral = saved.ids
           .map((id, j) => (remote.deferred?.has(id) ? j : -1))
           .filter((j) => j >= 0);
+        // A reload can interrupt the position transaction after Next was rendered.
+        const advanced =
+          sessionStorage.getItem(spaceName + "/advance") ===
+          JSON.stringify([saved.id, saved.i, previousId, saved.count]);
         const keep =
+          !advanced &&
           saved.result != null &&
           previousId === saved.ids[saved.i] &&
           remote.lastAnswer?.q === previousId &&
@@ -643,10 +692,13 @@ function snapshot() {
     preview: preview.value ? previewFile?.id : null,
     log: details.value ? logEntry?.id : null,
     modal,
+    edit: editor.value?.key,
     bank: current.value,
   };
 }
 function canLeave(r) {
+  if (editor.value && !r.edit && editorRef.value && !editorRef.value.leave())
+    return false;
   if (!playing.value || r.task === session.value?.id) return true;
   if (!ending.value && session.value?.mode === "模拟考试") {
     const s = session.value;
@@ -685,6 +737,7 @@ async function restorePage(r, reverse) {
     if (modal === "bind") confirmation.value = null;
     modal = "";
   }
+  if (!r.edit) editor.value = null;
   page.value = r.page;
   playing.value = !!r.task && session.value?.id === r.task;
   settingsOpen.value = !!r.settings;
@@ -743,6 +796,7 @@ function go(i, task = false, replace = false) {
   const id = task ? session.value?.id : null;
   if (
     i === page.value &&
+    !editor.value &&
     !settingsOpen.value &&
     !details.value &&
     !preview.value &&
@@ -869,8 +923,27 @@ async function completeBinding() {
 }
 function openFile(file, source) {
   safe("正在校验题库", async () => {
-    const p = await job("parse", { file });
+    if (!file) throw Error("请选择题库文件");
+    const quota = await navigator.storage?.estimate?.();
+    if (quota?.quota && file.size > quota.quota - quota.usage)
+      throw Error("设备可用空间不足，请先清理缓存");
+    const task = uid();
+    let p;
+    try {
+      p = await job(
+        "parse",
+        { file, config: { task } },
+        (step) => (busy.value = step),
+      );
+    } catch (e) {
+      await dropImport(task);
+      throw e;
+    }
+    if (previewFile) await dropImport(previewFile.data.task);
+    p.task = task;
     p.source = source;
+    p.fileSize = file.size;
+    p.mediaCount = ids(p.qs).length;
     mergeNew.value = true;
     target.value =
       (source &&
@@ -891,24 +964,106 @@ function openFile(file, source) {
     routes.move({ page: 1, preview: previewFile.id });
   });
 }
-function exportBook(s) {
-  safe("生成 Excel", async () =>
-    download(
-      await job("export", {
-        meta: s.bank.meta,
-        qs: await loadParts(s.bank.parts),
-      }),
-      name(s) + ".xlsx",
-    ),
-  );
+function cancelImport() {
+  const task = preview.value?.task;
+  previewFile = null;
+  routes.back();
+  dropImport(task).catch(() => message("临时资源将在下次清理"));
 }
-async function saveBook(meta, qs, b = uid(), parent = "", source = undefined) {
+function exportBook(s, format = "xlsx") {
+  safe("准备题库文件", async () => {
+    const qs = await loadParts(s.bank.parts);
+    await collect(
+      ids(qs),
+      undefined,
+      (i, n) => (busy.value = "补齐图片 " + i + "/" + n),
+    );
+    download(
+      await job(format === "xlsx" ? "export" : "package", {
+        meta: s.bank.meta,
+        qs,
+      }),
+      name(s) + "." + format,
+    );
+  });
+}
+function manageBank(s = null, pre = false) {
+  safe("加载编辑器", async () => {
+    const item = pre ? preview.value : s?.bank;
+    const qs = pre ? item.qs : s ? await loadParts(item.parts) : [];
+    const meta = structuredClone(item?.meta || Array(10).fill(""));
+    meta[9] ||= "章节";
+    meta[10] = [
+      ...new Set(
+        [...(meta[10] || []), ...qs.map((q) => q.c)].filter(
+          (g) => g && g !== "未分组",
+        ),
+      ),
+    ];
+    const data = {
+      bank: s?.b,
+      parent: s?.bank.id,
+      source: item?.source,
+      preview: pre,
+      qs,
+      meta,
+      issues: item?.issues || [],
+      trash: s?.bank.trashParts ? await loadParts(s.bank.trashParts) : [],
+      key: pre ? "import-" + meta[0] + "-" + qs.length : s?.bank.id || "new",
+    };
+    routes.move({ ...snapshot(), page: 1, edit: data.key, y: 0 });
+    editor.value = data;
+  });
+}
+async function applyEditor(data) {
+  const { meta, qs, bank: b, parent, source, trash } = data;
+  meta[8] = "3";
+  meta[9] = meta[9]?.trim() || "章节";
+  if (data.preview) {
+    if (!qs.length) throw Error("请先添加题目");
+    previewFile.data = {
+      ...preview.value,
+      meta,
+      qs,
+      mediaCount: ids(qs).length,
+      issues: [],
+      errors: [],
+      warnings: [],
+      duplicates: duplicates(qs),
+    };
+    idx.value = 0;
+    return;
+  }
+  if (b && catalog.value.find((x) => x.b === b)?.bank.id !== parent)
+    throw Error("题库版本已变化，请先重新打开");
+  await saveBook(meta, qs, b, parent, source, trash, true);
+}
+async function saveBook(
+  meta,
+  qs,
+  b = uid(),
+  parent = "",
+  source = undefined,
+  trash = [],
+  editingBank = false,
+) {
   meta = [...meta];
   meta[7] = b;
+  const media = ids([...qs, ...trash]);
+  const mediaParts = media.length ? await job("save", { qs: media }) : [];
+  const trashParts = trash.length ? await job("save", { qs: trash }) : [];
+  for (let i = 0; i < media.length; i += 64)
+    await Promise.all(
+      media
+        .slice(i, i + 64)
+        .map((h) => mark(h, { permanent: true, draft: false })),
+    );
   const parts = await job("save", { qs });
   await insert([
     event(b, "bank", {
       meta,
+      mediaParts,
+      trashParts,
       parts,
       parent,
       count: qs.length,
@@ -919,8 +1074,10 @@ async function saveBook(meta, qs, b = uid(), parent = "", source = undefined) {
   ]);
   await reload(b);
   changed();
+  const staged = previewFile?.data.task;
   previewFile = null;
-  go(0, false, true);
+  if (staged) await dropImport(staged);
+  if (!editingBank) go(0, false, true);
   sync(false);
   message("已保存 " + qs.length + " 道题");
 }
@@ -940,12 +1097,16 @@ function commit() {
       map.set(code, map.has(code) ? null : q);
       matches.set(key, matches.has(key) ? null : q);
     }
+    const idMap = new Map(old.map((q) => [q.id, q]));
     let modified = 0,
       added = 0;
     const next = qs.map((q) => {
       const key = JSON.stringify([q.k, q.t, q.o]),
         same = map.get(JSON.stringify([q.c, q.n, q.k]));
-      const prev = matches.get(key) || (same && same.t === q.t ? same : null);
+      const prev =
+        idMap.get(q.id) ||
+        matches.get(key) ||
+        (same && same.t === q.t ? same : null);
       if (matches.has(key) && !prev)
         throw Error("重复题目无法唯一匹配，请检查章节和题号");
       if (!prev) {
@@ -981,19 +1142,31 @@ function commit() {
       )
     )
       return;
+    const nextIds = new Set(next.map((q) => q.id));
     await saveBook(
       strategy.value === "追加" ? s.bank.meta : meta,
       [...next, ...keep],
       s.b,
       s.bank.id,
       strategy.value === "追加" ? undefined : source,
+      [
+        ...(s.bank.trashParts ? await loadParts(s.bank.trashParts) : []),
+        ...(strategy.value === "完整替换"
+          ? old.filter((q) => !used.has(q.id))
+          : []),
+      ].filter((q) => !nextIds.has(q.id)),
     );
   });
 }
 function backup() {
-  safe("生成完整备份", async () =>
-    download(await job("backup"), "Praxis-" + Date.now() + ".json.gz"),
-  );
+  safe("生成完整备份", async () => {
+    await collect(
+      await allIds(),
+      undefined,
+      (i, n) => (busy.value = "备份图片 " + i + "/" + n),
+    );
+    download(await job("backup"), "Praxis-" + Date.now() + ".json.gz");
+  });
 }
 function restore(file) {
   if (confirm("把备份题库和记录合并到本机？"))
@@ -1590,9 +1763,19 @@ async function next() {
     }
     return endExam();
   }
+  const key = spaceName + "/advance";
+  const marker = JSON.stringify([s.id, s.i, s.ids[s.i], s.count]);
+  if (result.value != null) {
+    try {
+      sessionStorage.setItem(key, marker);
+    } catch {
+      /* Storage may be full. */
+    }
+  }
   restoreSlot(i);
   if (s.grading) s.oral = s.oral.filter((j) => j !== i);
   await persist();
+  if (sessionStorage.getItem(key) === marker) sessionStorage.removeItem(key);
   if (s.mode === "背题模式") await focusTask();
 }
 let settling = false;
@@ -1625,7 +1808,7 @@ async function finish() {
           disabled: false,
           question: x.t,
           pick: a?.pick,
-          answer: x.k === 2 ? x.o[ABC.indexOf(x.a)] : x.a,
+          answer: (x.k === 2 ? x.o[ABC.indexOf(x.a)] : x.a) + (x.ax || ""),
           explanation: x.x,
         };
       });
@@ -2041,6 +2224,13 @@ async function forget(remove = false) {
     )
   )
     return;
+  if (remove)
+    try {
+      await collect(await allIds(), undefined, undefined, true);
+    } catch (e) {
+      message("解绑前需要补齐图片：" + e.message);
+      return;
+    }
   await lock(() => clearAccess(remove));
   retryAt = 0;
   clearTimeout(retryTimer);
@@ -2229,6 +2419,7 @@ async function sync(manual = true, force = false) {
     await (await db).put("settings", lastSync.value, "last-success");
     channel.postMessage({ synced: lastSync.value, space: b.identity });
     boardTime.value = stats.value.boardTime;
+    scheduleTrim();
     syncStatus.value = "已同步";
     blocked = false;
     retries = 0;
@@ -2325,6 +2516,7 @@ channel.onmessage = async ({ data }) => {
 onMounted(async () => {
   const d = await db;
   await readBinding();
+  scheduleTrim();
   await reload(undefined, true);
   loaded.value = true;
   sync(false);
@@ -2360,6 +2552,8 @@ function restoreVersion(s, id) {
     record(
       event(s.b, "bank", {
         meta: v.meta,
+        mediaParts: v.mediaParts || [],
+        trashParts: v.trashParts || [],
         aliases: v.aliases || [],
         ...(v.source ? { source: v.source } : {}),
         parts: v.parts,
@@ -2371,7 +2565,12 @@ function restoreVersion(s, id) {
 const sample = computed(() => preview.value?.qs[idx.value]);
 const chapterStats = computed(() => {
   tick.value;
-  const map = new Map();
+  const map = new Map(
+    (bank.value?.bank.meta[10] || []).map((g) => [
+      g,
+      { total: 0, done: 0, right: 0, count: 0 },
+    ]),
+  );
   for (const x of questions.value) {
     const v = state(x),
       c = map.get(x.c) || { total: 0, done: 0, right: 0, count: 0 };
@@ -2381,7 +2580,7 @@ const chapterStats = computed(() => {
     c.right += v.right || 0;
     map.set(x.c, c);
   }
-  return [...map];
+  return [...map].filter(([, v]) => v.total);
 });
 const defaults = { auto: true, delay: 750, align: true, motion: true };
 const practice = ref({
@@ -2522,7 +2721,26 @@ watch(
   { flush: "sync" },
 );
 document.addEventListener("visibilitychange", stopAuto);
+let preload;
 watch(frame, async (key) => {
+  clearTimeout(preload);
+  protectedMedia.clear();
+  if (key && q.value) for (const h of ids([q.value])) protectedMedia.add(h);
+  if (key)
+    preload = setTimeout(async () => {
+      const s = session.value;
+      if (!s || !playing.value) return;
+      const upcoming = s.ids
+        .slice(s.i + 1, s.i + 4)
+        .map((id) => lookup.value.get(id))
+        .filter(Boolean);
+      for (const x of upcoming)
+        for (const h of refs([x.t, ...x.o].join(""))) {
+          if (frame.value !== key) return;
+          await getImage(h).catch(() => {});
+        }
+    }, 650);
+
   if (!key) return;
   await nextTick();
   requestAnimationFrame(() => {
@@ -2590,14 +2808,20 @@ watch(frame, async (key) => {
     </header>
     <UpdatePrompt
       v-if="waiting"
-      :latest="latest"
+      :latest="onlineRelease"
       @later="later"
       @upgrade="upgrade"
+    />
+    <Zoom
+      v-if="zoom"
+      :list="zoom.list"
+      :initial="zoom.initial"
+      @close="closeZoom"
     />
     <main
       :class="{ fx: prefs.themeAnimation, profilePage: page === 4 }"
       @dragover.prevent
-      @drop.prevent="openFile($event.dataTransfer.files[0])"
+      @drop.prevent="!editor && openFile($event.dataTransfer.files[0])"
     >
       <dialog
         v-if="sheet"
@@ -2701,1073 +2925,1141 @@ watch(frame, async (key) => {
           ><button @click="openCloud()">绑定个人仓库 <ChevronRight /></button>
         </div>
       </section>
-      <button
-        v-if="!playing && (page || preview || details)"
-        class="back-link"
-        @click="routes.back"
-      >
-        <ChevronLeft />返回
-      </button>
-      <div v-if="notice" role="status" class="toast">{{ notice }}</div>
-      <div v-if="busy" class="toast">
-        {{ busy }}…<button
-          v-if="busy === '正在校验题库'"
-          style="color: white"
-          @click="cancelJob?.()"
-        >
-          取消
+      <template v-if="editor"
+        ><button class="back-link" @click="routes.back">
+          <ChevronLeft />返回
         </button>
-      </div>
-      <div v-if="!playing" class="spread">
-        <div>
-          <small v-if="page !== 4"
-            >{{
-              ["今日学习", "题库管理", "练习中心", "学习报告", "个人空间"][
-                page
-              ]
-            }}　/　{{ new Date().toLocaleDateString("zh-CN") }}</small
-          >
-          <h1>
-            {{
-              page === 0
-                ? bank
-                  ? "继续学习"
-                  : "开始你的第一次练习"
-                : ["", "我的题库", "刷题", "学习统计", "我的"][page]
-            }}
-          </h1>
-        </div>
-        <SelectMenu
-          v-if="!playing && active.length && page !== 1 && page !== 4"
-          class="subject"
-          title="切换题库"
-          bank
-          :items="bankOptions"
-          :model-value="current"
-          @update:model-value="chooseBank(active.find((s) => s.b === $event))"
-        />
-      </div>
-      <template
-        v-if="
-          loaded &&
-          ((!bank && page !== 4 && page !== 1) || (page === 1 && !preview))
-        "
-      >
-        <section class="hero intro">
-          <div>
-            <span class="tag">EXCEL　/　WPS</span>
-            <h2>
-              {{ active.length ? "添加新题库" : "把你的题库，变成每日练习" }}
-            </h2>
-            <p>从公共题库中选择，或拖入自己的 Excel 文件。</p>
-            <div class="row">
-              <button class="primary" @click="showSheet('library')">
-                <Library />导入已有题库
-              </button>
-              <a class="outline" href="./Praxis_题库导入模板.xlsx" download
-                ><FileSpreadsheet />下载 Excel 模板</a
-              ><label class="outline"
-                ><Plus />本地导入<input
-                  type="file"
-                  accept=".xlsx"
-                  @change="readFile($event, openFile)"
-              /></label>
-            </div>
-          </div>
-          <div class="art">
-            <div class="paper">
-              <b>01　/　单选题</b>
-              <hr />
-              <hr />
-              <span>A　</span><span class="right">B　✓</span><span>C　</span>
-            </div>
-          </div>
-        </section>
-        <div v-if="!catalog.length" class="steps">
-          <section
-            v-for="(text, i) in [
-              '在「题库信息」填写名称，每个文件对应一个题库。',
-              '在「题目数据」每行填写一道题，支持五种题型。',
-              '上传并预览，确认保存后就可以离线练习。',
-            ]"
-          >
-            <small>0{{ i + 1 }}</small>
-            <h3>{{ ["下载模板", "填写题目", "开始刷题"][i] }}</h3>
-            <p>{{ text }}</p>
-          </section>
-        </div>
-      </template>
-      <template v-if="page === 1 && preview">
-        <section>
-          <div class="spread">
-            <h2>{{ preview.meta[0] }}</h2>
-            <button @click="routes.back"><X />取消</button>
-          </div>
-          <p>
-            共 {{ preview.qs.length }} 题 · {{ preview.errors.length }} 处错误 ·
-            {{ preview.warnings.length }} 条提醒
-          </p>
-          <div class="scroll">
-            <p
-              v-for="[line, error] in [
-                ...preview.errors,
-                ...preview.warnings,
-              ].slice(0, 200)"
-              class="bad"
-            >
-              第 {{ line }} 行　{{ error }}
-            </p>
-          </div>
-          <details
-            v-if="
-              preview.duplicates.groups.length ||
-              preview.duplicates.suspects.length
-            "
-            class="manage"
-          >
-            <summary>
-              重复题详情 · 可合并 {{ preview.duplicates.aliases.length }} 条
-            </summary>
-            <p v-for="g in preview.duplicates.groups">
-              原题号 {{ g.join("、") }}
-            </p>
-            <p v-for="g in preview.duplicates.suspects">
-              疑似重复，保留 {{ g.join("、") }}
-            </p>
-          </details>
-          <label
-            v-if="preview.duplicates.aliases.length && strategy === '新建'"
-            class="pref"
-            ><input type="checkbox" v-model="mergeNew" />合并完全重复题目 · 练习
-            {{
-              preview.qs.length -
-              (mergeNew ? preview.duplicates.aliases.length : 0)
-            }}
-            题，保留全部原题</label
-          >
-          <div v-if="!preview.errors.length" class="row">
-            <SelectMenu
-              title="导入方式"
-              v-model="strategy"
-              :items="strategies"
-            />
-            <SelectMenu
-              v-if="strategy !== '新建'"
-              title="目标题库"
-              bank
-              v-model="target"
-              :items="bankOptions"
-            />
-            <button class="solid" @click="commit">确认导入</button>
-          </div>
-        </section>
-        <section>
-          <QuestionType :kind="sample.k" /> <small>{{ sample.c }}</small>
-          <h3>{{ sample.t }}</h3>
-          <p v-for="(o, i) in sample.o">{{ ABC[i] }}　{{ o }}</p>
-          <b>答案　{{ sample.a }}</b>
-          <p>{{ sample.x }}</p>
-          <div class="row">
-            <button :disabled="idx === 0" @click="idx--">上一题</button
-            >{{ idx + 1 }} / {{ preview.qs.length
-            }}<button :disabled="idx >= preview.qs.length - 1" @click="idx++">
-              下一题
-            </button>
-          </div>
-        </section>
-      </template>
-      <template v-if="page === 1 && !preview">
-        <section v-for="s in catalog" :key="s.b">
-          <div class="spread">
-            <h3>
-              {{ name(s) }}
-              {{ s.deleted ? "· 回收站" : s.archived ? "· 已归档" : "" }}
-            </h3>
-            <small>{{ s.bank.count }} 题</small>
-          </div>
-          <p>{{ s.bank.meta[3] }}</p>
-          <details
-            class="manage"
-            @toggle="
-              $event.target.open &&
-              !duplicateInfo[s.bank.id] &&
-              safe('正在检查重复题', () => inspectDuplicates(s))
-            "
-          >
-            <summary>重复题检查{{ s.merge ? " · 已开启合并" : "" }}</summary>
-            <template v-for="info in [duplicateInfo[s.bank.id]]"
-              ><div v-if="info">
-                <p>
-                  原始 {{ s.bank.count }} 题 · 独立
-                  {{ s.bank.count - info.aliases.length }} 题
-                </p>
-                <button
-                  v-if="info.aliases.length || s.merge"
-                  class="outline"
-                  @click="toggleMerge(s, info)"
-                >
-                  {{ s.merge ? "恢复原题练习" : "合并完全重复题目" }}
-                </button>
-                <p v-for="g in info.groups">原题号 {{ g.join("、") }}</p>
-                <p v-for="g in info.suspects">
-                  疑似重复，保留 {{ g.join("、") }}
-                </p>
-              </div></template
-            >
-          </details>
-          <p
-            class="bad"
-            v-if="
-              new Set(s.versions.map((v) => v.parent)).size < s.versions.length
-            "
-          >
-            检测到并行修改，已保留历史版本。请核对后选择需要的版本。
-          </p>
-          <div class="row">
-            <button
-              class="solid"
-              v-if="!s.archived && !s.deleted"
-              @click="
-                chooseBank(s);
-                go(0);
-              "
-            >
-              进入题库</button
-            ><button @click="exportBook(s)">导出 Excel</button
-            ><button
-              v-if="!s.deleted"
-              @click="action('archive', { value: !s.archived }, s)"
-            >
-              {{ s.archived ? "取消归档" : "归档" }}</button
-            ><button @click="remove(s)">
-              {{ s.deleted ? "恢复题库" : "移入回收站" }}
-            </button>
-            <SelectMenu
-              v-if="s.versions.length > 1"
-              title="历史版本"
-              :items="
-                s.versions.map((v) => ({
-                  value: v.id,
-                  label: new Date(v.time).toLocaleString(),
-                  count: v.count,
-                }))
-              "
-              @update:model-value="restoreVersion(s, $event)"
-            />
-          </div></section
-      ></template>
-      <template v-if="loaded && bank && page === 0">
-        <section class="hero">
-          <div>
-            <span class="tag"
-              >本轮进度　{{ done }} / {{ total }} · 剩余
-              {{ total - done }} 题</span
-            >
-            <h2>{{ name(bank) }}</h2>
-            <template v-if="session && q">
-              <div class="study-mode">
-                {{ session.mode }} · {{ session.scope || q.c || "全部章节" }}
-              </div>
-              <p>
-                第 {{ session.i + 1 }} / {{ session.ids.length }} 题 ·
-                {{
-                  session.mode === "背题模式"
-                    ? "原题号 " + q.n
-                    : "已答 " + session.count + " 题"
-                }}<span v-if="session.count > session.subjective">
-                  · 正确率
-                  {{
-                    Math.round(
-                      (100 * session.hits) /
-                        (session.count - session.subjective),
-                    )
-                  }}%</span
-                >
-              </p>
-            </template>
-            <p v-else>
-              {{
-                missing.length
-                  ? "顺序练习 · " +
-                    (done ? "下一题 " + missing[0].n : "全部章节 · 全部题型")
-                  : "本轮已完成"
-              }}
-            </p>
-            <div class="row study-actions">
-              <button
-                class="primary"
-                :disabled="opening || saving"
-                @click="homeStart"
-              >
-                {{ homeLabel }}<ArrowRight />
-              </button>
-              <button class="outline" @click="go(2)">切换模式</button>
-            </div>
-          </div>
-          <div class="ring" :style="{ '--pct': percent + '%' }">
-            <strong>{{ percent }}%</strong>
-          </div>
-        </section>
-        <div class="steps">
-          <section
-            v-for="[title, n, i] in [
-              ['每日新题', dailyRemaining, 2],
-              ['待复习', metrics.due, 5],
-              ['错题', metrics.wrong, 3],
-            ]"
-            @click="start(i === 2 ? '每日新题' : modes[i])"
-          >
-            <small>{{ title }}</small>
-            <h2>{{ n }} <small>题</small></h2>
-          </section>
-        </div>
-      </template>
-      <template v-if="bank && (page === 0 || (page === 2 && !playing))">
-        <section v-if="page === 0">
-          <div class="spread">
-            <h3>今日学习</h3>
-            <button @click="go(3)">查看学习统计<ChevronRight /></button>
-          </div>
-          <p>
-            今日已答 {{ metrics.today }} 道 · 客观题正确率
-            {{ metrics.accuracy }}
-          </p>
-          <button class="solid" @click="start('今日任务')">开始今日任务</button>
-          <p>
-            新题 {{ memory.today.fresh }}　复习 {{ memory.today.review }}　巩固
-            {{ memory.today.repeat }}　连续学习 {{ memory.streak }} 天
-          </p>
-          <div class="row">
-            <button
-              v-for="(title, key) in ratings"
-              :class="key"
-              @click="start(title)"
-            >
-              {{ title }}　{{ memory.counts[key] }}</button
-            ><button v-if="memory.stubborn" @click="start('顽固题')">
-              顽固题 {{ memory.stubborn }}
-            </button>
-          </div>
-        </section>
-        <section v-if="tasks.length">
-          <details class="manage paused-tasks">
-            <summary>其他未完成练习 · {{ tasks.length }}</summary>
-            <button v-for="t in tasks" @click="resume(t)">
-              {{ t.mode }} {{ t.scope }} · 已答 {{ t.count }} /
-              {{ t.total }}　继续
-            </button>
-          </details>
-        </section>
-        <section v-if="page === 2">
-          <button v-if="session" class="solid" @click="continueSession">
-            继续上次练习
-          </button>
-          <h3>练习范围</h3>
-          <div class="row">
-            <SelectMenu
-              title="章节"
-              v-model="chapter"
-              :items="ranges.chapters"
-            />
-            <SelectMenu
-              title="题型"
-              v-model="kind"
-              :items="ranges.types"
-            /><input v-model="query" placeholder="搜索题号、内容" />
-          </div>
-          <p>
-            匹配 {{ filtered.length }} 道题
-            <button
-              v-if="chapter || kind !== '' || query"
-              @click="chapter = kind = query = ''"
-            >
-              清除筛选
-            </button>
-          </p>
-          <div class="row">
-            随机 / 考试题量
-            <input type="number" min="1" v-model="limit" /> 考试分钟
-            <input type="number" min="1" v-model="minutes" />
-          </div>
-        </section>
-        <section>
-          <div class="spread">
-            <h3>快捷练习</h3>
-            <button v-if="!page" @click="go(2)">
-              自定义范围<ChevronRight />
-            </button>
-          </div>
-          <div class="modes">
-            <button v-for="(mode, i) in modes" @click="start(mode)">
-              <component :is="symbols[i]" />{{ mode }}
-            </button>
-          </div>
-        </section>
-        <section v-if="page === 2">
-          <h3>浏览题目</h3>
-          <div
-            class="browse-item"
-            v-for="x in filtered.slice(offset, offset + 30)"
-          >
-            <button class="list" @click="start('单题练习', x)">
-              <QuestionType :kind="x.k" /> {{ x.n }}　{{ x.t }}</button
-            ><button v-if="state(x).count" @click="showHistory(x)">记录</button>
-          </div>
-          <button :disabled="!offset" @click="offset -= 30">上一页</button
-          ><button
-            :disabled="offset + 30 >= filtered.length"
-            @click="offset += 30"
-          >
-            下一页
-          </button>
-        </section>
-        <section v-else>
-          <div class="spread">
-            <h3>学习计划</h3>
-            <button @click="reset('round')">开始新一轮</button>
-          </div>
-          <div class="row">
-            每日新题<input
-              type="number"
-              min="1"
-              v-model="plan.daily"
-            />复习上限<input
-              type="number"
-              min="0"
-              v-model="plan.review"
-            />考试日期<input type="date" v-model="plan.date" /><button
-              class="solid"
-              @click="
-                action('plan', { plan: { ...plan } });
-                message('学习计划已保存');
-              "
-            >
-              保存计划
-            </button>
-          </div>
-          <p>设置考试日期后，会根据剩余天数自动分配新题。</p>
-        </section>
-      </template>
-      <template v-if="page === 2 && playing && q">
-        <section
-          ref="questionCard"
-          class="question-card"
-          :class="{ animated: practice.motion }"
+        <BankEditor
+          ref="editorRef"
+          :initial="editor"
+          :apply="applyEditor"
+          @close="routes.back()"
+      /></template>
+      <template v-else>
+        <button
+          v-if="!playing && (page || preview || details)"
+          class="back-link"
+          @click="routes.back"
         >
-          <div class="spread question-top">
-            <button aria-label="返回" @click="routes.back">
-              <ChevronLeft />
-            </button>
-            <small
-              >{{ session.mode }}　{{ session.i + 1 }} /
-              {{ session.ids.length }}　{{ exam ? left + " 秒" : "" }}</small
-            ><button :disabled="saving || ending" @click="showSheet('card')">
-              答题卡
-            </button>
-            <button
-              v-if="exam"
-              @click="flag"
-              :aria-pressed="!!session.flags?.[q.id]"
-            >
-              {{ session.flags?.[q.id] ? "已标记" : "待检查" }}
-            </button>
-            <button
-              v-else
-              @click="
-                action('star', {
-                  q: q.id,
-                  group: !!bank.merge,
-                  value: !state(q).star,
-                })
-              "
-            >
-              <Star :fill="state(q).star ? 'currentColor' : 'none'" />收藏
-            </button>
-          </div>
-          <progress :value="session.i + 1" :max="session.ids.length"></progress>
-          <div class="row question-info">
-            <QuestionType :kind="q.k" /><small>{{ q.c }} · {{ q.n }}</small
-            ><span class="tag" v-if="session.ids.indexOf(q.id) !== session.i"
-              >巩固复习</span
-            >
-          </div>
-          <small
-            v-if="session.baseTotal && session.ids.length > session.baseTotal"
-            >独立题 {{ session.baseTotal }} · 额外巩固
-            {{ session.ids.length - session.baseTotal }} 次</small
+          <ChevronLeft />返回
+        </button>
+        <div v-if="notice" role="status" class="toast">{{ notice }}</div>
+        <div v-if="busy" class="toast">
+          {{ busy }}…<button
+            v-if="busy === '正在校验题库' || busy.startsWith('读取图片')"
+            style="color: white"
+            @click="cancelJob?.()"
           >
-          <div v-if="exam && q.k === 4">
-            <h2 class="stem">{{ q.t }}</h2>
-            <p>请先回忆答案，交卷后逐题查看参考答案并自评。</p>
+            取消
+          </button>
+        </div>
+        <div v-if="!playing" class="spread">
+          <div>
+            <small v-if="page !== 4"
+              >{{
+                ["今日学习", "题库管理", "练习中心", "学习报告", "个人空间"][
+                  page
+                ]
+              }}　/　{{ new Date().toLocaleDateString("zh-CN") }}</small
+            >
+            <h1>
+              {{
+                page === 0
+                  ? bank
+                    ? "继续学习"
+                    : "开始你的第一次练习"
+                  : ["", "我的题库", "刷题", "学习统计", "我的"][page]
+              }}
+            </h1>
+          </div>
+          <SelectMenu
+            v-if="!playing && active.length && page !== 1 && page !== 4"
+            class="subject"
+            title="切换题库"
+            bank
+            :items="bankOptions"
+            :model-value="current"
+            @update:model-value="chooseBank(active.find((s) => s.b === $event))"
+          />
+        </div>
+        <template
+          v-if="
+            loaded &&
+            ((!bank && page !== 4 && page !== 1) || (page === 1 && !preview))
+          "
+        >
+          <section class="hero intro">
+            <div>
+              <span class="tag">EXCEL　/　WPS</span>
+              <h2>
+                {{ active.length ? "添加新题库" : "把你的题库，变成每日练习" }}
+              </h2>
+              <p>从公共题库中选择，或拖入自己的 Excel、.praxis 文件。</p>
+              <div class="row">
+                <button class="outline" @click="manageBank()">
+                  <Plus />新建题库
+                </button>
+                <button class="primary" @click="showSheet('library')">
+                  <Library />导入已有题库
+                </button>
+                <a class="outline" href="./Praxis_题库导入模板.xlsx" download
+                  ><FileSpreadsheet />下载 Excel 模板</a
+                ><label class="outline"
+                  ><Plus />本地导入<input
+                    type="file"
+                    accept=".xlsx,.praxis"
+                    @change="readFile($event, openFile)"
+                /></label>
+              </div>
+            </div>
+            <div class="art">
+              <div class="paper">
+                <b>01　/　单选题</b>
+                <hr />
+                <hr />
+                <span>A　</span><span class="right">B　✓</span><span>C　</span>
+              </div>
+            </div>
+          </section>
+          <div v-if="!catalog.length" class="steps">
+            <section
+              v-for="(text, i) in [
+                '在「题库信息」填写名称，每个文件对应一个题库。',
+                '在「题目数据」每行填写一道题，支持五种题型。',
+                '上传并预览，确认保存后就可以离线练习。',
+              ]"
+            >
+              <small>0{{ i + 1 }}</small>
+              <h3>{{ ["下载模板", "填写题目", "开始刷题"][i] }}</h3>
+              <p>{{ text }}</p>
+            </section>
+          </div>
+        </template>
+        <template v-if="page === 1 && preview">
+          <section>
             <div class="spread">
-              <button :disabled="saving || ending" @click="requestFinish">
-                提前交卷</button
-              ><button class="solid" @click="examRecall">
-                {{
-                  session.i + 1 === session.ids.length &&
-                  !taskNow().papers?.size &&
-                  !session.jumped
-                    ? "交卷并自评"
-                    : "已回忆，下一题"
-                }}
+              <h2>{{ preview.meta[0] }}</h2>
+              <button @click="manageBank(null, true)">导入前编辑</button>
+              <button @click="cancelImport"><X />取消</button>
+            </div>
+            <p>
+              共 {{ preview.qs.length }} 题 · {{ preview.errors.length }} 处错误
+              · {{ preview.warnings.length }} 条提醒 ·
+              {{ preview.mediaCount }} 张图片 · 文件
+              {{ (preview.fileSize / 1048576).toFixed(2) }} MB
+            </p>
+            <div class="scroll">
+              <p
+                v-for="[line, error] in [
+                  ...preview.errors,
+                  ...preview.warnings,
+                ].slice(0, 200)"
+                class="bad"
+              >
+                第 {{ line }} 行　{{ error }}
+              </p>
+            </div>
+            <details
+              v-if="
+                preview.duplicates.groups.length ||
+                preview.duplicates.suspects.length
+              "
+              class="manage"
+            >
+              <summary>
+                重复题详情 · 可合并 {{ preview.duplicates.aliases.length }} 条
+              </summary>
+              <p v-for="g in preview.duplicates.groups">
+                原题号 {{ g.join("、") }}
+              </p>
+              <p v-for="g in preview.duplicates.suspects">
+                疑似重复，保留 {{ g.join("、") }}
+              </p>
+            </details>
+            <label
+              v-if="preview.duplicates.aliases.length && strategy === '新建'"
+              class="pref"
+              ><input type="checkbox" v-model="mergeNew" />合并完全重复题目 ·
+              练习
+              {{
+                preview.qs.length -
+                (mergeNew ? preview.duplicates.aliases.length : 0)
+              }}
+              题，保留全部原题</label
+            >
+            <div v-if="!preview.errors.length" class="row">
+              <SelectMenu
+                title="导入方式"
+                v-model="strategy"
+                :items="strategies"
+              />
+              <SelectMenu
+                v-if="strategy !== '新建'"
+                title="目标题库"
+                bank
+                v-model="target"
+                :items="bankOptions"
+              />
+              <button class="solid" @click="commit">确认导入</button>
+            </div>
+          </section>
+          <section>
+            <QuestionType :kind="sample.k" /> <small>{{ sample.c }}</small>
+            <h3><Rich :text="sample.t" /></h3>
+            <p v-for="(o, i) in sample.o">{{ ABC[i] }}　<Rich :text="o" /></p>
+            <b>答案　<Rich :text="sample.a" /><Rich :text="sample.ax" /></b>
+            <p><Rich :text="sample.x" /></p>
+            <div class="row">
+              <button :disabled="idx === 0" @click="idx--">上一题</button
+              >{{ idx + 1 }} / {{ preview.qs.length
+              }}<button :disabled="idx >= preview.qs.length - 1" @click="idx++">
+                下一题
               </button>
             </div>
-          </div>
-          <div v-else-if="q.k === 4 && result !== null">
-            <h2 class="stem">{{ q.t }}</h2>
-            <aside>
-              自评　{{ pick }}
-              <p>参考答案　{{ answer }}</p>
-              <p>{{ q.x }}</p>
-            </aside>
-            <button class="solid" @click="next">下一题</button>
-          </div>
-          <Recall
-            v-else-if="q.k === 4"
-            :key="session.id + '-' + session.i"
-            :q="q"
-            :state="state(q)"
-            :revealed="revealed"
-            @reveal="revealAnswer"
-            :mode="session.grading ? '考后自评' : session.mode"
-            :saving="saving"
-            :remaining="session.ids.length - session.i - 1"
-            @next="next"
-            @rate="submit"
-            @finish="requestFinish"
-          />
-          <template v-else>
-            <h2 class="stem">{{ q.t }}</h2>
-            <button
-              v-if="q.k < 3"
-              class="option"
-              v-for="(opt, i) in q.o"
-              :class="{
-                selected: pick.includes(ABC[i]),
-                good:
-                  shown &&
-                  !exam &&
-                  q.a.includes(ABC[i]) &&
-                  verdict(i) !== '漏选',
-                missed: verdict(i) === '漏选',
-                bad:
-                  shown &&
-                  !exam &&
-                  pick.includes(ABC[i]) &&
-                  !q.a.includes(ABC[i]),
-              }"
-              @click="choose(ABC[i])"
-            >
-              <b>{{ ABC[i] }}</b><span class="option-copy">{{ opt }}</span
-              ><strong v-if="verdict(i)" class="verdict"
-                ><component
-                  :is="
-                    verdict(i) === '错选'
-                      ? X
-                      : verdict(i) === '漏选'
-                        ? CircleAlert
-                        : Check
-                  "
-                />{{ verdict(i) }}</strong
-              >
-            </button>
-            <textarea
-              v-else
-              rows="4"
-              :disabled="shown"
-              v-model="pick"
-              @input="persist"
-              placeholder="输入答案，多空用分号分隔"
-            ></textarea>
-            <small v-if="q.k === 1 && !shown"
-              >已选择 {{ pick.length }} 项</small
-            >
-            <aside v-if="shown && !exam" role="status">
-              <div v-if="feedback">
-                <strong class="miss-text" v-if="feedback.missed"
-                  >漏选 {{ feedback.missed }}　</strong
-                ><strong class="bad" v-if="feedback.extra"
-                  >错选 {{ feedback.extra }}</strong
-                >
-                <div>你的答案　{{ pick }}</div>
-              </div>
-              <b v-if="result !== null"
-                >{{ result ? "回答正确" : "回答错误" }}　</b
-              >参考答案　{{ answer }}
-              <p>{{ q.x }}</p>
-            </aside>
+          </section>
+        </template>
+        <template v-if="page === 1 && !preview">
+          <section v-for="s in catalog" :key="s.b">
             <div class="spread">
-              <button :disabled="saving || ending" @click="requestFinish">
-                {{ exam ? "交卷" : "结束练习" }}
-              </button>
+              <h3>
+                {{ name(s) }}
+                {{ s.deleted ? "· 回收站" : s.archived ? "· 已归档" : "" }}
+              </h3>
+              <small>{{ s.bank.count }} 题</small>
+            </div>
+            <p>{{ s.bank.meta[3] }}</p>
+            <small v-if="s.bank.media?.length"
+              >{{ s.bank.media.length }} 张图片 ·
+              可在「我的」下载离线资源</small
+            >
+
+            <details
+              class="manage"
+              @toggle="
+                $event.target.open &&
+                !duplicateInfo[s.bank.id] &&
+                safe('正在检查重复题', () => inspectDuplicates(s))
+              "
+            >
+              <summary>重复题检查{{ s.merge ? " · 已开启合并" : "" }}</summary>
+              <template v-for="info in [duplicateInfo[s.bank.id]]"
+                ><div v-if="info">
+                  <p>
+                    原始 {{ s.bank.count }} 题 · 独立
+                    {{ s.bank.count - info.aliases.length }} 题
+                  </p>
+                  <button
+                    v-if="info.aliases.length || s.merge"
+                    class="outline"
+                    @click="toggleMerge(s, info)"
+                  >
+                    {{ s.merge ? "恢复原题练习" : "合并完全重复题目" }}
+                  </button>
+                  <p v-for="g in info.groups">原题号 {{ g.join("、") }}</p>
+                  <p v-for="g in info.suspects">
+                    疑似重复，保留 {{ g.join("、") }}
+                  </p>
+                </div></template
+              >
+            </details>
+            <p
+              class="bad"
+              v-if="
+                new Set(s.versions.map((v) => v.parent)).size <
+                s.versions.length
+              "
+            >
+              检测到并行修改，已保留历史版本。请核对后选择需要的版本。
+            </p>
+            <div class="row">
               <button
                 class="solid"
-                v-if="!shown"
-                :disabled="!pick"
-                @click="submit()"
+                v-if="!s.archived && !s.deleted"
+                @click="
+                  chooseBank(s);
+                  go(0);
+                "
               >
-                提交答案</button
-              ><button class="solid" v-else :disabled="saving" @click="next">
+                进入题库
+              </button>
+              <button
+                v-if="!s.deleted && !s.archived"
+                class="outline"
+                @click="manageBank(s)"
+              >
+                管理题目
+              </button>
+              <details class="bank-more">
+                <summary>更多</summary>
+                <div class="row">
+                  <button @click="exportBook(s)">导出 Excel</button
+                  ><button @click="exportBook(s, 'praxis')">导出 .praxis</button
+                  ><button
+                    v-if="!s.deleted"
+                    @click="action('archive', { value: !s.archived }, s)"
+                  >
+                    {{ s.archived ? "取消归档" : "归档" }}</button
+                  ><button @click="remove(s)">
+                    {{ s.deleted ? "恢复题库" : "移入回收站" }}
+                  </button>
+                </div>
+              </details>
+              <SelectMenu
+                v-if="s.versions.length > 1"
+                title="历史版本"
+                :items="
+                  s.versions.map((v) => ({
+                    value: v.id,
+                    label: new Date(v.time).toLocaleString(),
+                    count: v.count,
+                  }))
+                "
+                @update:model-value="restoreVersion(s, $event)"
+              />
+            </div></section
+        ></template>
+        <template v-if="loaded && bank && page === 0">
+          <section class="hero">
+            <div>
+              <span class="tag"
+                >本轮进度　{{ done }} / {{ total }} · 剩余
+                {{ total - done }} 题</span
+              >
+              <h2>{{ name(bank) }}</h2>
+              <template v-if="session && q">
+                <div class="study-mode">
+                  {{ session.mode }} ·
+                  {{ session.scope || q.c || "全部" + groupName }}
+                </div>
+                <p>
+                  第 {{ session.i + 1 }} / {{ session.ids.length }} 题 ·
+                  {{
+                    session.mode === "背题模式"
+                      ? "原题号 " + q.n
+                      : "已答 " + session.count + " 题"
+                  }}<span v-if="session.count > session.subjective">
+                    · 正确率
+                    {{
+                      Math.round(
+                        (100 * session.hits) /
+                          (session.count - session.subjective),
+                      )
+                    }}%</span
+                  >
+                </p>
+              </template>
+              <p v-else>
                 {{
-                  session.count >= session.ids.length ||
-                  (session.mode === "背题模式" &&
-                    session.i + 1 === session.ids.length)
-                    ? "完成练习"
-                    : "下一题"
-                }}<ArrowRight />
-              </button></div
-          ></template>
-        </section>
-      </template>
-      <section v-if="details" id="study-log">
-        <button @click="routes.back">关闭记录</button>
-        <QuestionType :kind="details.x.k" />
-        <h3>{{ details.x.t }}</h3>
-        <div v-if="details.x.k === 1" class="row">
-          <small v-for="key in ['正确', '漏选', '错选', '混合']"
-            >{{ key === "混合" ? "漏选并错选" : key }}
-            {{ details.multi?.[key] || 0 }}</small
-          >
-        </div>
-        <p>
-          已学习 {{ state(details.x).count }} 次　会
-          {{ state(details.x).known || 0 }}　不会
-          {{ state(details.x).forgotten || 0 }}　模糊
-          {{ state(details.x).fuzzy || 0 }}
-        </p>
-        <p>
-          下次复习
-          {{ new Date(state(details.x).due).toISOString().slice(0, 10) }} · 最近
-          100 条记录
-        </p>
-        <p v-for="e in details.rows">
-          {{ new Date(e.time).toLocaleString() }}　{{ ratings[e.rating] }}
-        </p>
-      </section>
-      <template v-if="page === 3 && bank">
-        <section>
-          <h3>
-            {{ total && done === total ? "本轮已全部完成" : "本轮覆盖进度" }} ·
-            {{ percent }}%
-          </h3>
-          <p>
-            已刷 {{ done }} / {{ total }}　未刷 {{ missing.length }}　错题
-            {{ metrics.wrong }}　首次客观题正确率 {{ firstRate }}
-          </p>
-          <div class="row" v-if="missing.length">
-            <button class="solid" @click="start('未刷练习', null, missing)">
-              继续刷完
-            </button>
+                  missing.length
+                    ? "顺序练习 · " +
+                      (done
+                        ? "下一题 " + missing[0].n
+                        : "全部" + groupName + " · 全部题型")
+                    : "本轮已完成"
+                }}
+              </p>
+              <div class="row study-actions">
+                <button
+                  class="primary"
+                  :disabled="opening || saving"
+                  @click="homeStart"
+                >
+                  {{ homeLabel }}<ArrowRight />
+                </button>
+                <button class="outline" @click="go(2)">切换模式</button>
+              </div>
+            </div>
+            <div class="ring" :style="{ '--pct': percent + '%' }">
+              <strong>{{ percent }}%</strong>
+            </div>
+          </section>
+          <div class="steps">
+            <section
+              v-for="[title, n, i] in [
+                ['每日新题', dailyRemaining, 2],
+                ['待复习', metrics.due, 5],
+                ['错题', metrics.wrong, 3],
+              ]"
+              @click="start(i === 2 ? '每日新题' : modes[i])"
+            >
+              <small>{{ title }}</small>
+              <h2>{{ n }} <small>题</small></h2>
+            </section>
           </div>
-          <details class="manage" v-if="missing.length">
-            <summary>查看未刷题</summary>
+        </template>
+        <template v-if="bank && (page === 0 || (page === 2 && !playing))">
+          <section v-if="page === 0">
+            <div class="spread">
+              <h3>今日学习</h3>
+              <button @click="go(3)">查看学习统计<ChevronRight /></button>
+            </div>
+            <p>
+              今日已答 {{ metrics.today }} 道 · 客观题正确率
+              {{ metrics.accuracy }}
+            </p>
+            <button class="solid" @click="start('今日任务')">
+              开始今日任务
+            </button>
+            <p>
+              新题 {{ memory.today.fresh }}　复习
+              {{ memory.today.review }}　巩固
+              {{ memory.today.repeat }}　连续学习 {{ memory.streak }} 天
+            </p>
+            <div class="row">
+              <button
+                v-for="(title, key) in ratings"
+                :class="key"
+                @click="start(title)"
+              >
+                {{ title }}　{{ memory.counts[key] }}</button
+              ><button v-if="memory.stubborn" @click="start('顽固题')">
+                顽固题 {{ memory.stubborn }}
+              </button>
+            </div>
+          </section>
+          <section v-if="tasks.length">
+            <details class="manage paused-tasks">
+              <summary>其他未完成练习 · {{ tasks.length }}</summary>
+              <button v-for="t in tasks" @click="resume(t)">
+                {{ t.mode }} {{ t.scope }} · 已答 {{ t.count }} /
+                {{ t.total }}　继续
+              </button>
+            </details>
+          </section>
+          <section v-if="page === 2">
+            <button v-if="session" class="solid" @click="continueSession">
+              继续上次练习
+            </button>
+            <h3>练习范围</h3>
             <div class="row">
               <SelectMenu
-                title="章节"
-                v-model="missChapter"
-                :items="[
-                  { value: '', label: '全部章节' },
-                  ...Array.from(new Set(missing.map((x) => x.c)), (c) => ({
-                    value: c,
-                    label: c,
-                  })),
-                ]"
+                :title="groupName"
+                v-model="chapter"
+                :items="ranges.chapters"
               />
               <SelectMenu
                 title="题型"
-                v-model="missKind"
-                :items="[
-                  { value: '', label: '全部题型' },
-                  ...kinds.map((label, value) => ({ label, value })),
-                ]"
-              />
+                v-model="kind"
+                :items="ranges.types"
+              /><input v-model="query" placeholder="搜索题号、内容" />
+            </div>
+            <p>
+              匹配 {{ filtered.length }} 道题
               <button
-                :disabled="!unvisited.length"
-                @click="start('未刷练习', null, unvisited)"
+                v-if="chapter || kind !== '' || query"
+                @click="chapter = kind = query = ''"
               >
-                开始剩余 {{ unvisited.length }} 题
+                清除筛选
+              </button>
+            </p>
+            <div class="row">
+              随机 / 考试题量
+              <input type="number" min="1" v-model="limit" /> 考试分钟
+              <input type="number" min="1" v-model="minutes" />
+            </div>
+          </section>
+          <section>
+            <div class="spread">
+              <h3>快捷练习</h3>
+              <button v-if="!page" @click="go(2)">
+                自定义范围<ChevronRight />
               </button>
             </div>
-            <button
-              class="list"
-              v-for="x in unvisited.slice(missPage, missPage + 30)"
-              @click="start('单题练习', x)"
+            <div class="modes">
+              <button v-for="(mode, i) in modes" @click="start(mode)">
+                <component :is="symbols[i]" />{{ mode }}
+              </button>
+            </div>
+          </section>
+          <section v-if="page === 2">
+            <h3>浏览题目</h3>
+            <div
+              class="browse-item"
+              v-for="x in filtered.slice(offset, offset + 30)"
             >
-              <QuestionType :kind="x.k" />{{ x.c }} · {{ x.n }} {{ x.t }}
-            </button>
-            <button :disabled="!missPage" @click="missPage -= 30">上一页</button
+              <button class="list" @click="start('单题练习', x)">
+                <QuestionType :kind="x.k" /> {{ x.n }}　<Rich
+                  :text="x.t"
+                  small
+                /></button
+              ><button v-if="state(x).count" @click="showHistory(x)">
+                记录
+              </button>
+            </div>
+            <button :disabled="!offset" @click="offset -= 30">上一页</button
             ><button
-              :disabled="missPage + 30 >= unvisited.length"
-              @click="missPage += 30"
+              :disabled="offset + 30 >= filtered.length"
+              @click="offset += 30"
             >
               下一页
             </button>
-          </details>
-          <div v-else class="row">
-            <button @click="start('错题训练')">复习错题</button
-            ><button @click="reset('round')">开始新一轮</button>
-          </div>
-          <p v-if="bank.conflicts?.size">
-            已保留 {{ bank.conflicts.size }} 条重复提交记录，未重复计分。
-          </p>
-        </section>
-        <section>
-          <h3>记忆分布　·　简答题掌握率 {{ memory.mastery }}</h3>
-          <div class="distribution">
-            <div v-for="(n, i) in memory.levels">
-              <span>{{
-                ["未学习", "不会", "模糊", "初步掌握", "熟悉", "熟练"][i]
-              }}</span><progress :value="n" :max="total || 1"></progress>{{ n }}
+          </section>
+          <section v-else>
+            <div class="spread">
+              <h3>学习计划</h3>
+              <button @click="reset('round')">开始新一轮</button>
             </div>
-          </div>
-          <h3>未来七天复习</h3>
-          <div class="distribution">
-            <div v-for="(n, i) in memory.future">
-              <span>{{ i ? i + " 天后" : "今天" }}</span><progress
-                :value="n"
-                :max="Math.max(1, ...memory.future)"
-              ></progress
-              >{{ n }}
+            <div class="row">
+              每日新题<input
+                type="number"
+                min="1"
+                v-model="plan.daily"
+              />复习上限<input
+                type="number"
+                min="0"
+                v-model="plan.review"
+              />考试日期<input type="date" v-model="plan.date" /><button
+                class="solid"
+                @click="
+                  action('plan', { plan: { ...plan } });
+                  message('学习计划已保存');
+                "
+              >
+                保存计划
+              </button>
             </div>
-          </div>
-        </section>
-
-        <section>
-          <h3>
-            累计 {{ bank.attempts }} 次作答　·　客观题正确率
-            {{ metrics.accuracy }}
-          </h3>
-          <div v-for="[c, v] in chapterStats">
-            <p>
-              {{ c }}　{{ v.done }} / {{ v.total }}　{{
-                v.count ? Math.round((100 * v.right) / v.count) + "%" : "未答"
-              }}
-            </p>
-            <progress :value="v.done" :max="v.total"></progress>
-          </div>
-        </section>
-        <section>
-          <h3>练习记录</h3>
-          <p v-for="s in scores">
-            {{ new Date(s.time).toLocaleString() }}　{{ s.mode }}　答对
-            {{ s.hits }} / {{ s.total - (s.subjective || 0) }}　自评
-            {{ s.subjective || 0 }}　未答 {{ s.total - s.count }}
-          </p>
-          <h3>最近作答</h3>
-          <p v-for="e in history.slice(-50).reverse()">
-            <button
-              v-if="lookup.has(e.q)"
-              @click="showHistory(lookup.get(e.q))"
-            >
-              学习记录
-            </button>
-            {{ e.subjective ? "自评" : e.ok ? "✓" : "×" }}　{{
-              lookup.get(e.q)?.t || "历史题目"
-            }}　{{ e.pick }}
-          </p>
-          <button class="bad" @click="reset('reset')">重置本题库进度</button>
-        </section>
-      </template>
-      <template v-if="page === 4">
-        <Profile
-          ><CloudSettings
-            :bound="bound"
-            :cloud-state="cloudState"
-            :sync-label="syncLabel"
-            :binding-step="bindingStep"
-            :recent="recent"
-            :cloud-summary="cloudSummary"
-            :syncing="syncing"
-            :auto="config.auto"
-            :conflict="conflict"
-            :settings-open="settingsOpen"
-            :board-status="stats?.boardStatus"
-            :blocked="blocked"
-            @auto="changeAuto"
-            @tap="tapCloud"
-            @toggle="openSettings"
-            @transfer="showSheet('transfer')"
+            <p>设置考试日期后，会根据剩余天数自动分配新题。</p>
+          </section>
+        </template>
+        <template v-if="page === 2 && playing && q">
+          <section
+            ref="questionCard"
+            class="question-card"
+            :class="{ animated: practice.motion }"
           >
-            <button v-if="canStop" class="outline" @click="stopSync">
-              停止同步
-            </button>
-            <button
-              v-else-if="paused && bound"
-              class="outline"
-              @click="tapCloud"
+            <div class="spread question-top">
+              <button aria-label="返回" @click="routes.back">
+                <ChevronLeft />
+              </button>
+              <small
+                >{{ session.mode }}　{{ session.i + 1 }} /
+                {{ session.ids.length }}　{{ exam ? left + " 秒" : "" }}</small
+              ><button :disabled="saving || ending" @click="showSheet('card')">
+                答题卡
+              </button>
+              <button
+                v-if="exam"
+                @click="flag"
+                :aria-pressed="!!session.flags?.[q.id]"
+              >
+                {{ session.flags?.[q.id] ? "已标记" : "待检查" }}
+              </button>
+              <button
+                v-else
+                @click="
+                  action('star', {
+                    q: q.id,
+                    group: !!bank.merge,
+                    value: !state(q).star,
+                  })
+                "
+              >
+                <Star :fill="state(q).star ? 'currentColor' : 'none'" />收藏
+              </button>
+            </div>
+            <progress
+              :value="session.i + 1"
+              :max="session.ids.length"
+            ></progress>
+            <div class="row question-info">
+              <QuestionType :kind="q.k" /><small>{{ q.c }} · {{ q.n }}</small
+              ><span class="tag" v-if="session.ids.indexOf(q.id) !== session.i"
+                >巩固复习</span
+              >
+            </div>
+            <small
+              v-if="session.baseTotal && session.ids.length > session.baseTotal"
+              >独立题 {{ session.baseTotal }} · 额外巩固
+              {{ session.ids.length - session.baseTotal }} 次</small
             >
-              继续同步
-            </button>
-            <button
-              v-else-if="boardBusy"
-              class="outline"
-              @click="background?.abort()"
-            >
-              停止看板更新
-            </button>
-            <Transition name="fold"
-              ><div v-if="settingsOpen" class="sync-body">
-                <div v-if="bound" class="connection">
-                  <a
-                    :href="bound.repo"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    >{{ bound.repo }} ↗</a
-                  >
-                  <p>
-                    {{ bound.branch }} ·
-                    {{ bound.public ? "公共仓库" : "私有仓库" }} ·
-                    {{
-                      vault
-                        ? usePassword
-                          ? "密码加密"
-                          : "设备加密"
-                        : token
-                          ? "仅本次授权"
-                          : "未保存令牌"
-                    }}
-                  </p>
-                </div>
-                <fieldset :disabled="!!syncing">
-                  <template v-if="!bound">
-                    <div class="form">
-                      <strong>仓库地址</strong>
-                      <input
-                        aria-label="仓库地址"
-                        v-model.trim="config.url"
-                        placeholder="https://gitee.com/用户名/数据仓库"
-                        autocomplete="off"
-                      /></div
-                  ></template>
-                  <template v-if="!bound || !token || editing">
-                    <strong>访问令牌</strong>
-                    <div class="auth-row">
-                      <input
-                        :type="showToken ? 'text' : 'password'"
-                        v-model="draft"
-                        autocomplete="off"
-                        placeholder="仓库访问令牌"
-                        aria-label="仓库访问令牌"
-                      />
-                      <button @click="showToken = !showToken">
-                        {{ showToken ? "隐藏" : "显示" }}
-                      </button>
-                    </div>
-                  </template>
-                  <label class="auto-switch option-switch"
-                    ><input
-                      type="checkbox"
-                      :checked="remember"
-                      @change="changeRemember"
-                    />记住访问令牌</label
-                  >
-                  <small>{{
-                    remember
-                      ? "在此浏览器加密保存。共用设备建议取消勾选。"
-                      : "仅当前页面使用令牌，刷新后仍记住仓库。"
-                  }}</small>
-                  <label v-if="!bound" class="auto-switch option-switch"
-                    ><input
-                      type="checkbox"
-                      :checked="config.auto"
-                      @change="changeAuto"
-                    />自动同步</label
-                  >
-                  <SelectMenu
-                    v-if="branchChoices.length && !bound"
-                    title="同步分支"
-                    :items="
-                      branchChoices.map((value) => ({ value, label: value }))
+            <div v-if="exam && q.k === 4">
+              <h2 class="stem"><Rich :text="q.t" /></h2>
+              <p>请先回忆答案，交卷后逐题查看参考答案并自评。</p>
+              <div class="spread">
+                <button :disabled="saving || ending" @click="requestFinish">
+                  提前交卷</button
+                ><button class="solid" @click="examRecall">
+                  {{
+                    session.i + 1 === session.ids.length &&
+                    !taskNow().papers?.size &&
+                    !session.jumped
+                      ? "交卷并自评"
+                      : "已回忆，下一题"
+                  }}
+                </button>
+              </div>
+            </div>
+            <div v-else-if="q.k === 4 && result !== null">
+              <h2 class="stem"><Rich :text="q.t" /></h2>
+              <aside>
+                自评　{{ pick }}
+                <p>参考答案　<Rich :text="answer" /><Rich :text="q.ax" /></p>
+                <p><Rich :text="q.x" /></p>
+              </aside>
+              <button class="solid" @click="next">下一题</button>
+            </div>
+            <Recall
+              v-else-if="q.k === 4"
+              :key="session.id + '-' + session.i"
+              :q="q"
+              :state="state(q)"
+              :revealed="revealed"
+              @reveal="revealAnswer"
+              :mode="session.grading ? '考后自评' : session.mode"
+              :saving="saving"
+              :remaining="session.ids.length - session.i - 1"
+              @next="next"
+              @rate="submit"
+              @finish="requestFinish"
+            />
+            <template v-else>
+              <h2 class="stem"><Rich :text="q.t" /></h2>
+              <button
+                v-if="q.k < 3"
+                class="option"
+                v-for="(opt, i) in q.o"
+                :class="{
+                  selected: pick.includes(ABC[i]),
+                  good:
+                    shown &&
+                    !exam &&
+                    q.a.includes(ABC[i]) &&
+                    verdict(i) !== '漏选',
+                  missed: verdict(i) === '漏选',
+                  bad:
+                    shown &&
+                    !exam &&
+                    pick.includes(ABC[i]) &&
+                    !q.a.includes(ABC[i]),
+                }"
+                @click="choose(ABC[i])"
+              >
+                <b>{{ ABC[i] }}</b><span class="option-copy"
+                  ><Rich :text="opt" /></span
+                ><strong v-if="verdict(i)" class="verdict"
+                  ><component
+                    :is="
+                      verdict(i) === '错选'
+                        ? X
+                        : verdict(i) === '漏选'
+                          ? CircleAlert
+                          : Check
                     "
-                    v-model="config.branch"
-                  />
-                  <details
-                    class="manage"
-                    v-if="!bound || editing || !token"
-                    :open="!!bound && usePassword"
+                  />{{ verdict(i) }}</strong
+                >
+              </button>
+              <textarea
+                v-else
+                rows="4"
+                :disabled="shown"
+                v-model="pick"
+                @input="persist"
+                placeholder="输入答案，多空用分号分隔"
+              ></textarea>
+              <small v-if="q.k === 1 && !shown"
+                >已选择 {{ pick.length }} 项</small
+              >
+              <aside v-if="shown && !exam" role="status">
+                <div v-if="feedback">
+                  <strong class="miss-text" v-if="feedback.missed"
+                    >漏选 {{ feedback.missed }}　</strong
+                  ><strong class="bad" v-if="feedback.extra"
+                    >错选 {{ feedback.extra }}</strong
                   >
-                    <summary>高级设置</summary>
-                    <label v-if="!bound && !branchChoices.length"
-                      >同步分支<input
-                        v-model.trim="config.branch"
-                        placeholder="自动识别"
-                    /></label>
-                    <div v-if="remember && (!bound || editing || !token)">
-                      <label class="auto-switch option-switch"
-                        ><input
-                          type="checkbox"
-                          v-model="usePassword"
-                        />使用本地密码加密（每次打开需解锁）</label
-                      >
-                      <input
-                        v-if="usePassword"
-                        type="password"
-                        v-model="pass"
-                        autocomplete="off"
-                        :placeholder="
-                          vault
-                            ? '输入本地密码解锁'
-                            : '设置至少 10 个字符的密码'
-                        "
-                        @keyup.enter="connect()"
-                      />
-                    </div>
-                    <template v-if="!bound">
-                      <label class="auto-switch option-switch"
-                        ><input
-                          type="checkbox"
-                          :checked="boardEnabled"
-                          @change="setBoard"
-                        />自动更新学习看板</label
-                      >
-                    </template>
-                  </details>
-                  <p v-if="inspection && bound && testResult">
-                    可读取 {{ inspection.repo }} · {{ inspection.branch }} ·
-                    {{ inspection.public ? "公共" : "私有" }} ·
-                    {{ inspection.hasData ? "已有数据" : "未发现同步索引" }} ·
-                    {{
-                      inspection.hasReadme ? "已有 README" : "无 README"
-                    }}。写入权限以实际同步为准。
-                  </p>
-                  <div class="row">
-                    <button v-if="bound" class="outline" @click="connect(true)">
-                      测试连接
-                    </button>
-                    <button
-                      v-if="!bound || editing || !token"
-                      class="solid"
-                      @click="connect()"
-                    >
-                      {{
-                        !bound
-                          ? syncing || "绑定并同步"
-                          : editing
-                            ? "保存并同步"
-                            : "连接并同步"
-                      }}
-                    </button>
-
-                    <button v-if="editing && token" @click="cancelEdit">
-                      取消修改
-                    </button>
-                  </div>
-                  <details v-if="bound" class="manage">
-                    <summary>管理仓库配置</summary>
-                    <button @click="editing = true">更新令牌或加密方式</button>
-                    <button v-if="vault || token" @click="forget()">
-                      清除访问令牌
-                    </button>
-                    <button @click="forget(true)">解除绑定</button>
-                    <button @click="migrate">更换仓库并迁移本地数据</button>
-                  </details>
-                </fieldset>
-                <SyncGuide
-                  :model-value="guideOpen"
-                  @update:model-value="toggleGuide"
-                  :url="config.url"
+                  <div>你的答案　{{ pick }}</div>
+                </div>
+                <b v-if="result !== null"
+                  >{{ result ? "回答正确" : "回答错误" }}　</b
+                >参考答案　<Rich :text="answer" /><Rich :text="q.ax" />
+                <p><Rich :text="q.x" /></p>
+              </aside>
+              <div class="spread">
+                <button :disabled="saving || ending" @click="requestFinish">
+                  {{ exam ? "交卷" : "结束练习" }}
+                </button>
+                <button
+                  class="solid"
+                  v-if="!shown"
+                  :disabled="!pick"
+                  @click="submit()"
+                >
+                  提交答案</button
+                ><button class="solid" v-else :disabled="saving" @click="next">
+                  {{
+                    session.count >= session.ids.length ||
+                    (session.mode === "背题模式" &&
+                      session.i + 1 === session.ids.length)
+                      ? "完成练习"
+                      : "下一题"
+                  }}<ArrowRight />
+                </button></div
+            ></template>
+          </section>
+        </template>
+        <section v-if="details" id="study-log">
+          <button @click="routes.back">关闭记录</button>
+          <QuestionType :kind="details.x.k" />
+          <h3><Rich :text="details.x.t" /></h3>
+          <div v-if="details.x.k === 1" class="row">
+            <small v-for="key in ['正确', '漏选', '错选', '混合']"
+              >{{ key === "混合" ? "漏选并错选" : key }}
+              {{ details.multi?.[key] || 0 }}</small
+            >
+          </div>
+          <p>
+            已学习 {{ state(details.x).count }} 次　会
+            {{ state(details.x).known || 0 }}　不会
+            {{ state(details.x).forgotten || 0 }}　模糊
+            {{ state(details.x).fuzzy || 0 }}
+          </p>
+          <p>
+            下次复习
+            {{ new Date(state(details.x).due).toISOString().slice(0, 10) }} ·
+            最近 100 条记录
+          </p>
+          <p v-for="e in details.rows">
+            {{ new Date(e.time).toLocaleString() }}　{{ ratings[e.rating] }}
+          </p>
+        </section>
+        <template v-if="page === 3 && bank">
+          <section>
+            <h3>
+              {{ total && done === total ? "本轮已全部完成" : "本轮覆盖进度" }}
+              · {{ percent }}%
+            </h3>
+            <p>
+              已刷 {{ done }} / {{ total }}　未刷 {{ missing.length }}　错题
+              {{ metrics.wrong }}　首次客观题正确率 {{ firstRate }}
+            </p>
+            <div class="row" v-if="missing.length">
+              <button class="solid" @click="start('未刷练习', null, missing)">
+                继续刷完
+              </button>
+            </div>
+            <details class="manage" v-if="missing.length">
+              <summary>查看未刷题</summary>
+              <div class="row">
+                <SelectMenu
+                  :title="groupName"
+                  v-model="missChapter"
+                  :items="[
+                    { value: '', label: '全部' + groupName },
+                    ...Array.from(new Set(missing.map((x) => x.c)), (c) => ({
+                      value: c,
+                      label: c,
+                    })),
+                  ]"
                 />
+                <SelectMenu
+                  title="题型"
+                  v-model="missKind"
+                  :items="[
+                    { value: '', label: '全部题型' },
+                    ...kinds.map((label, value) => ({ label, value })),
+                  ]"
+                />
+                <button
+                  :disabled="!unvisited.length"
+                  @click="start('未刷练习', null, unvisited)"
+                >
+                  开始剩余 {{ unvisited.length }} 题
+                </button>
+              </div>
+              <button
+                class="list"
+                v-for="x in unvisited.slice(missPage, missPage + 30)"
+                @click="start('单题练习', x)"
+              >
+                <QuestionType :kind="x.k" />{{ x.c }} · {{ x.n }}
+                <Rich :text="x.t" small />
+              </button>
+              <button :disabled="!missPage" @click="missPage -= 30">
+                上一页</button
+              ><button
+                :disabled="missPage + 30 >= unvisited.length"
+                @click="missPage += 30"
+              >
+                下一页
+              </button>
+            </details>
+            <div v-else class="row">
+              <button @click="start('错题训练')">复习错题</button
+              ><button @click="reset('round')">开始新一轮</button>
+            </div>
+            <p v-if="bank.conflicts?.size">
+              已保留 {{ bank.conflicts.size }} 条重复提交记录，未重复计分。
+            </p>
+          </section>
+          <section>
+            <h3>记忆分布　·　简答题掌握率 {{ memory.mastery }}</h3>
+            <div class="distribution">
+              <div v-for="(n, i) in memory.levels">
+                <span>{{
+                  ["未学习", "不会", "模糊", "初步掌握", "熟悉", "熟练"][i]
+                }}</span><progress :value="n" :max="total || 1"></progress
+                >{{ n }}
+              </div>
+            </div>
+            <h3>未来七天复习</h3>
+            <div class="distribution">
+              <div v-for="(n, i) in memory.future">
+                <span>{{ i ? i + " 天后" : "今天" }}</span><progress
+                  :value="n"
+                  :max="Math.max(1, ...memory.future)"
+                ></progress
+                >{{ n }}
+              </div>
+            </div>
+          </section>
 
-                <details class="manage" ref="syncDetails" v-if="bound">
-                  <summary>同步详情</summary>
-                  <small
-                    >{{
-                      lastSync
-                        ? new Date(lastSync).toLocaleString()
-                        : "尚未同步"
-                    }}
-                    · 待上传 {{ pending }} 条</small
-                  >
-                  <p v-if="stats">
-                    数据同步 {{ stats.elapsedMs }} ms · 请求
-                    {{ stats.dataRequests }} 次 · 峰值批量
-                    {{ stats.parallel || 0 }} · 重试 {{ stats.retries || 0 }} 次
-                  </p>
-                  <p v-if="stats">
-                    含看板共 {{ stats.requests }} 次 · 上传 {{ stats.sent }} B ·
-                    下载 {{ stats.received }} B
-                  </p>
-                </details>
-                <details class="manage board-settings" v-if="bound">
-                  <summary>个人仓库学习看板</summary>
-                  <label
-                    ><input
-                      type="checkbox"
-                      :checked="boardEnabled && !bound?.public"
-                      :disabled="!!syncing || bound?.public"
-                      @change="setBoard"
-                    />
-                    自动更新学习看板</label
-                  >
-                  <p>
-                    {{
-                      bound?.public
-                        ? "公共仓库仅允许手动确认后生成。"
-                        : "展示题库名、章节和学习统计，更新会整份覆盖此分支的 README.md。关闭后不会删除已有看板。"
-                    }}
-                  </p>
-                  <small v-if="boardTime"
-                    >本机最近写入
-                    {{ new Date(boardTime).toLocaleString() }}　</small
-                  >
-                  <small role="status">{{ stats?.boardStatus }}</small>
-                  <div class="row">
-                    <button
-                      class="outline"
-                      :disabled="!!syncing || !token"
-                      @click="sync(true, true)"
-                    >
-                      立即更新看板
-                    </button>
+          <section>
+            <h3>
+              累计 {{ bank.attempts }} 次作答　·　客观题正确率
+              {{ metrics.accuracy }}
+            </h3>
+            <div v-for="[c, v] in chapterStats">
+              <p>
+                {{ c }}　{{ v.done }} / {{ v.total }}　{{
+                  v.count ? Math.round((100 * v.right) / v.count) + "%" : "未答"
+                }}
+              </p>
+              <progress :value="v.done" :max="v.total"></progress>
+            </div>
+          </section>
+          <section>
+            <h3>练习记录</h3>
+            <p v-for="s in scores">
+              {{ new Date(s.time).toLocaleString() }}　{{ s.mode }}　答对
+              {{ s.hits }} / {{ s.total - (s.subjective || 0) }}　自评
+              {{ s.subjective || 0 }}　未答 {{ s.total - s.count }}
+            </p>
+            <h3>最近作答</h3>
+            <p v-for="e in history.slice(-50).reverse()">
+              <button
+                v-if="lookup.has(e.q)"
+                @click="showHistory(lookup.get(e.q))"
+              >
+                学习记录
+              </button>
+              {{ e.subjective ? "自评" : e.ok ? "✓" : "×" }}　<Rich
+                :text="lookup.get(e.q)?.t || '历史题目'"
+                small
+              />　{{ e.pick }}
+            </p>
+            <button class="bad" @click="reset('reset')">重置本题库进度</button>
+          </section>
+        </template>
+        <template v-if="page === 4">
+          <Profile
+            ><CloudSettings
+              :bound="bound"
+              :cloud-state="cloudState"
+              :sync-label="syncLabel"
+              :binding-step="bindingStep"
+              :recent="recent"
+              :cloud-summary="cloudSummary"
+              :syncing="syncing"
+              :auto="config.auto"
+              :conflict="conflict"
+              :settings-open="settingsOpen"
+              :board-status="stats?.boardStatus"
+              :blocked="blocked"
+              @auto="changeAuto"
+              @tap="tapCloud"
+              @toggle="openSettings"
+              @transfer="showSheet('transfer')"
+            >
+              <button v-if="canStop" class="outline" @click="stopSync">
+                停止同步
+              </button>
+              <button
+                v-else-if="paused && bound"
+                class="outline"
+                @click="tapCloud"
+              >
+                继续同步
+              </button>
+              <button
+                v-else-if="boardBusy"
+                class="outline"
+                @click="background?.abort()"
+              >
+                停止看板更新
+              </button>
+              <Transition name="fold"
+                ><div v-if="settingsOpen" class="sync-body">
+                  <div v-if="bound" class="connection">
                     <a
-                      v-if="bound"
                       :href="bound.repo"
                       target="_blank"
                       rel="noopener noreferrer"
-                      >查看个人仓库 ↗</a
+                      >{{ bound.repo }} ↗</a
                     >
+                    <p>
+                      {{ bound.branch }} ·
+                      {{ bound.public ? "公共仓库" : "私有仓库" }} ·
+                      {{
+                        vault
+                          ? usePassword
+                            ? "密码加密"
+                            : "设备加密"
+                          : token
+                            ? "仅本次授权"
+                            : "未保存令牌"
+                      }}
+                    </p>
                   </div>
-                </details>
-              </div></Transition
-            >
-          </CloudSettings>
+                  <fieldset :disabled="!!syncing">
+                    <template v-if="!bound">
+                      <div class="form">
+                        <strong>仓库地址</strong>
+                        <input
+                          aria-label="仓库地址"
+                          v-model.trim="config.url"
+                          placeholder="https://gitee.com/用户名/数据仓库"
+                          autocomplete="off"
+                        /></div
+                    ></template>
+                    <template v-if="!bound || !token || editing">
+                      <strong>访问令牌</strong>
+                      <div class="auth-row">
+                        <input
+                          :type="showToken ? 'text' : 'password'"
+                          v-model="draft"
+                          autocomplete="off"
+                          placeholder="仓库访问令牌"
+                          aria-label="仓库访问令牌"
+                        />
+                        <button @click="showToken = !showToken">
+                          {{ showToken ? "隐藏" : "显示" }}
+                        </button>
+                      </div>
+                    </template>
+                    <label class="auto-switch option-switch"
+                      ><input
+                        type="checkbox"
+                        :checked="remember"
+                        @change="changeRemember"
+                      />记住访问令牌</label
+                    >
+                    <small>{{
+                      remember
+                        ? "在此浏览器加密保存。共用设备建议取消勾选。"
+                        : "仅当前页面使用令牌，刷新后仍记住仓库。"
+                    }}</small>
+                    <label v-if="!bound" class="auto-switch option-switch"
+                      ><input
+                        type="checkbox"
+                        :checked="config.auto"
+                        @change="changeAuto"
+                      />自动同步</label
+                    >
+                    <SelectMenu
+                      v-if="branchChoices.length && !bound"
+                      title="同步分支"
+                      :items="
+                        branchChoices.map((value) => ({ value, label: value }))
+                      "
+                      v-model="config.branch"
+                    />
+                    <details
+                      class="manage"
+                      v-if="!bound || editing || !token"
+                      :open="!!bound && usePassword"
+                    >
+                      <summary>高级设置</summary>
+                      <label v-if="!bound && !branchChoices.length"
+                        >同步分支<input
+                          v-model.trim="config.branch"
+                          placeholder="自动识别"
+                      /></label>
+                      <div v-if="remember && (!bound || editing || !token)">
+                        <label class="auto-switch option-switch"
+                          ><input
+                            type="checkbox"
+                            v-model="usePassword"
+                          />使用本地密码加密（每次打开需解锁）</label
+                        >
+                        <input
+                          v-if="usePassword"
+                          type="password"
+                          v-model="pass"
+                          autocomplete="off"
+                          :placeholder="
+                            vault
+                              ? '输入本地密码解锁'
+                              : '设置至少 10 个字符的密码'
+                          "
+                          @keyup.enter="connect()"
+                        />
+                      </div>
+                      <template v-if="!bound">
+                        <label class="auto-switch option-switch"
+                          ><input
+                            type="checkbox"
+                            :checked="boardEnabled"
+                            @change="setBoard"
+                          />自动更新学习看板</label
+                        >
+                      </template>
+                    </details>
+                    <p v-if="inspection && bound && testResult">
+                      可读取 {{ inspection.repo }} · {{ inspection.branch }} ·
+                      {{ inspection.public ? "公共" : "私有" }} ·
+                      {{ inspection.hasData ? "已有数据" : "未发现同步索引" }} ·
+                      {{
+                        inspection.hasReadme ? "已有 README" : "无 README"
+                      }}。写入权限以实际同步为准。
+                    </p>
+                    <div class="row">
+                      <button
+                        v-if="bound"
+                        class="outline"
+                        @click="connect(true)"
+                      >
+                        测试连接
+                      </button>
+                      <button
+                        v-if="!bound || editing || !token"
+                        class="solid"
+                        @click="connect()"
+                      >
+                        {{
+                          !bound
+                            ? syncing || "绑定并同步"
+                            : editing
+                              ? "保存并同步"
+                              : "连接并同步"
+                        }}
+                      </button>
 
-          <PreferenceSettings
-            :displayed-mode="displayedMode"
-            :dark="dark"
-            :practice="practice"
-            :delay-options="delayOptions"
-            :choose-theme="chooseTheme"
-          />
-          <DataManagement
-            :bound="bound"
-            :syncing="syncing"
-            @backup="backup"
-            @restore="readFile($event, restore)"
-            @transfer="showSheet('transfer')"
-          />
-          <h2>反馈与交流</h2>
-          <section class="contribute">
-            <p>欢迎提出建议、反馈使用中遇到的问题，或分享你整理的题库。</p>
-            <a
-              href="https://github.com/Telos-NULL/Praxis/issues"
-              target="_blank"
-              rel="noopener noreferrer"
-              >前往 GitHub Issues <ArrowRight
-            /></a>
-          </section>
-          <AboutPraxis
-            :version="version"
-            :online="onlineRelease"
-            :latest="latest"
-            :status="status"
-            :checked="checked"
-            :available="available"
-            :checking="checking"
-            @check="checkUpdate(true)"
-            @show="safeUpdate ? show() : message('请先结束考试或等待保存完成')"
-          />
-        </Profile>
+                      <button v-if="editing && token" @click="cancelEdit">
+                        取消修改
+                      </button>
+                    </div>
+                    <details v-if="bound" class="manage">
+                      <summary>管理仓库配置</summary>
+                      <button @click="editing = true">
+                        更新令牌或加密方式
+                      </button>
+                      <button v-if="vault || token" @click="forget()">
+                        清除访问令牌
+                      </button>
+                      <button @click="forget(true)">解除绑定</button>
+                      <button @click="migrate">更换仓库并迁移本地数据</button>
+                    </details>
+                  </fieldset>
+                  <SyncGuide
+                    :model-value="guideOpen"
+                    @update:model-value="toggleGuide"
+                    :url="config.url"
+                  />
+
+                  <details class="manage" ref="syncDetails" v-if="bound">
+                    <summary>同步详情</summary>
+                    <small
+                      >{{
+                        lastSync
+                          ? new Date(lastSync).toLocaleString()
+                          : "尚未同步"
+                      }}
+                      · 待上传 {{ pending }} 条</small
+                    >
+                    <p v-if="stats">
+                      数据同步 {{ stats.elapsedMs }} ms · 请求
+                      {{ stats.dataRequests }} 次 · 峰值批量
+                      {{ stats.parallel || 0 }} · 重试
+                      {{ stats.retries || 0 }} 次
+                    </p>
+                    <p v-if="stats">
+                      含看板共 {{ stats.requests }} 次 · 上传 {{ stats.sent }} B
+                      · 下载 {{ stats.received }} B
+                    </p>
+                  </details>
+                  <details class="manage board-settings" v-if="bound">
+                    <summary>个人仓库学习看板</summary>
+                    <label
+                      ><input
+                        type="checkbox"
+                        :checked="boardEnabled && !bound?.public"
+                        :disabled="!!syncing || bound?.public"
+                        @change="setBoard"
+                      />
+                      自动更新学习看板</label
+                    >
+                    <p>
+                      {{
+                        bound?.public
+                          ? "公共仓库仅允许手动确认后生成。"
+                          : "展示题库名、章节和学习统计，更新会整份覆盖此分支的 README.md。关闭后不会删除已有看板。"
+                      }}
+                    </p>
+                    <small v-if="boardTime"
+                      >本机最近写入
+                      {{ new Date(boardTime).toLocaleString() }}　</small
+                    >
+                    <small role="status">{{ stats?.boardStatus }}</small>
+                    <div class="row">
+                      <button
+                        class="outline"
+                        :disabled="!!syncing || !token"
+                        @click="sync(true, true)"
+                      >
+                        立即更新看板
+                      </button>
+                      <a
+                        v-if="bound"
+                        :href="bound.repo"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        >查看个人仓库 ↗</a
+                      >
+                    </div>
+                  </details>
+                </div></Transition
+              >
+            </CloudSettings>
+
+            <PreferenceSettings
+              :displayed-mode="displayedMode"
+              :dark="dark"
+              :practice="practice"
+              :delay-options="delayOptions"
+              :choose-theme="chooseTheme"
+            />
+            <Storage :banks="catalog" />
+            <DataManagement
+              :bound="bound"
+              :syncing="syncing"
+              @backup="backup"
+              @restore="readFile($event, restore)"
+              @transfer="showSheet('transfer')"
+            />
+            <h2>反馈与交流</h2>
+            <section class="contribute">
+              <p>欢迎提出建议、反馈使用中遇到的问题，或分享你整理的题库。</p>
+              <a
+                href="https://github.com/Telos-NULL/Praxis/issues"
+                target="_blank"
+                rel="noopener noreferrer"
+                >前往 GitHub Issues <ArrowRight
+              /></a>
+            </section>
+            <AboutPraxis
+              :version="version"
+              :online="onlineRelease"
+              :latest="latest"
+              :status="status"
+              :checked="checked"
+              :available="available"
+              :checking="checking"
+              @check="checkUpdate(true)"
+              @show="
+                safeUpdate ? show() : message('请先结束考试或等待保存完成')
+              "
+            />
+          </Profile>
+        </template>
       </template>
     </main>
   </div>

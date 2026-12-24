@@ -9,7 +9,11 @@ export function useUpdates(safe, notify) {
     available = ref(false),
     dismissed = ref(false);
   const waiting = computed(
-    () => available.value && !dismissed.value && safe.value,
+    () =>
+      available.value &&
+      !!onlineRelease.value &&
+      !dismissed.value &&
+      safe.value,
   );
   let registration,
     last = 0,

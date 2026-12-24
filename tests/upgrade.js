@@ -159,7 +159,7 @@ try {
     );
     await click("我的");
     await p.locator(".about-panel summary").click();
-    await p.getByText(/当前版本 \d+\.\d+\.\d+（b333333）/).waitFor();
+    await p.getByText(/当前版本 \d+\.\d+\.\d+/).waitFor();
     const tabs = p.locator(".theme-tabs button");
     const idle = () =>
       p.waitForFunction(() => !document.documentElement.dataset.themeFx);

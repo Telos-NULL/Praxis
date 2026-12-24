@@ -68,7 +68,12 @@ export function client(platform, input, token, branch = "", task = {}) {
             : suffix.startsWith("/contents?")
               ? "核对仓库根目录"
               : "读取 " + file;
-    if (!writing && file.startsWith("praxis-v3/objects/")) await policy.pace();
+    if (
+      !writing &&
+      (file.startsWith("praxis-v3/objects/") ||
+        file.startsWith("praxis-v3/media/"))
+    )
+      await policy.pace();
     task.signal?.throwIfAborted();
     const started = Date.now();
     try {

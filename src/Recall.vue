@@ -1,4 +1,5 @@
 <script setup>
+import Rich from "./Rich.vue";
 import { ref, onMounted, onUnmounted } from "vue";
 import { Check, X, HelpCircle, Eye } from "@lucide/vue";
 import { dayKey, forecast, ratings, practiceModes } from "./memory.js";
@@ -62,18 +63,18 @@ onUnmounted(() => window.removeEventListener("keydown", keydown));
 </script>
 <template>
   <button class="front" v-if="!open" @click="reveal">
-    <strong>{{ q.t }}</strong><span><Eye /> 单击查看答案</span>
+    <strong><Rich :text="q.t" /></strong><span><Eye /> 单击查看答案</span>
   </button>
   <div v-else class="solution">
     <div>
-      <h2 class="stem">{{ q.t }}</h2>
+      <h2 class="stem"><Rich :text="q.t" /></h2>
       <article>
         <b>参考答案</b>
-        <p>{{ q.a }}</p>
+        <p><Rich :text="q.a" /></p>
         <template v-if="q.x"
           ><b>解析</b>
-          <p>{{ q.x }}</p></template
-        >
+          <p><Rich :text="q.x" /></p
+        ></template>
       </article>
     </div>
     <div class="rail" v-if="!back">

@@ -1549,3 +1549,23 @@ dialog.tool-sheet.card-drawer {
     animation: none;
   }
 }
+
+.bank-more summary {
+  cursor: pointer;
+  color: var(--green);
+  padding: 9px 14px;
+  border-radius: 12px;
+  font-weight: 600;
+}
+.bank-more summary:hover {
+  background: var(--soft);
+}
+.bank-more[open] {
+  flex-basis: 100%;
+}
+.option-copy {
+  min-width: 0;
+}
+.question-card .picture {
+  width: 100%;
+}

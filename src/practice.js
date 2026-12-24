@@ -21,7 +21,15 @@ export function duplicates(rows) {
     suspects = [],
     variants = new Map();
   for (const q of rows) {
-    const key = JSON.stringify([q.c, q.k, q.t.trim(), q.o, q.a, q.x || ""]);
+    const key = JSON.stringify([
+      q.c,
+      q.k,
+      q.t.trim(),
+      q.o,
+      q.a,
+      q.x || "",
+      q.ax || "",
+    ]);
     const first = seen.get(key);
     if (first) {
       aliases.push([q.id, first.id]);

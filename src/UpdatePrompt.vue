@@ -35,9 +35,7 @@ onUnmounted(() => {
         <b class="row"><RefreshCw /> 发现新版本</b
         ><button aria-label="关闭" @click="dismiss"><X /></button>
       </div>
-      <p>
-        Praxis {{ latest }} 已准备就绪。立即更新将刷新页面，保留本版学习记录。
-      </p>
+      <p>Praxis {{ latest }}</p>
       <div class="row">
         <button @click="dismiss">稍后更新</button
         ><button class="solid" @click="emit('upgrade')">立即更新</button>

@@ -172,10 +172,18 @@ export function renderBoard(banks, day, storage) {
         rate(e.hits, e.count - (e.subjective || 0)),
       ]),
   );
-  lines.push("", "### 章节进度", "", "最多展示 10 个题库，每库前 20 章。");
+  lines.push("", "### 分组进度", "", "最多展示 10 个题库，每库前 20 组。");
   for (const b of banks.slice(0, 10)) {
     lines.push("", "<details>", "<summary>" + b.name + "</summary>");
-    table("", ["章节", "本轮已刷 / 总题数", "客观题正确率"], b.chapters);
+    table(
+      "",
+      [
+        label(b.s?.bank?.meta?.[9] || "章节"),
+        "本轮已刷 / 总题数",
+        "客观题正确率",
+      ],
+      b.chapters,
+    );
     lines.push("", "</details>");
   }
   lines.push(
@@ -188,7 +196,7 @@ export function renderBoard(banks, day, storage) {
       storage.pages +
       " 个 · 压缩内容 " +
       (storage.bytes / 1048576).toFixed(2) +
-      " MiB（不含 Base64 开销、索引和 Git 历史）。",
+      " MiB（不含图片原件、Base64 开销、索引和 Git 历史）。",
     "",
     "同步索引位于 [praxis-v3/manifest.json](./praxis-v3/manifest.json)，题库及记录保存在 praxis-v3/objects/。请勿手动修改或删除。",
     "",

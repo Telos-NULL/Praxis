@@ -9,11 +9,15 @@ export async function bankIndex(dir = "public/banks") {
     (a, b) => a.name.localeCompare(b.name),
   )) {
     const file = entry.name;
-    if (!entry.isFile() || !/\.xlsx$/i.test(file) || /^(~\$|\.)/.test(file))
+    if (
+      !entry.isFile() ||
+      !/\.(xlsx|praxis)$/i.test(file) ||
+      /^(~\$|\.)/.test(file)
+    )
       continue;
     try {
       const bytes = await readFile(join(dir, file));
-      if (bytes.length > 40e6) throw Error("超过 40 MB");
+      if (bytes.length > 160e6) throw Error("超过 160 MB");
       const { meta, qs, errors, warnings } = await parse(bytes);
       if (errors.length) throw Error(JSON.stringify(errors.slice(0, 3)));
       const [name, shortName, category, description, version] = meta;
@@ -31,6 +35,7 @@ export async function bankIndex(dir = "public/banks") {
         version,
         count: qs.length,
         types,
+        groupName: meta[9] || "章节",
         chapters: new Set(qs.map((q) => q.c)).size,
         size: bytes.length,
         hash: createHash("sha256").update(bytes).digest("hex"),

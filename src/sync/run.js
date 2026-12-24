@@ -1,3 +1,4 @@
+import { uploadImages, partsOf, imageIds } from "../media.js";
 import { client, detect } from "./platform.js";
 import {
   database,
@@ -146,6 +147,7 @@ export async function sync(
       if (prev?.blocks.some((h, i) => unseen[i] !== h))
         throw Error("检测到远端历史回退，已停止写入");
       const incoming = unseen.slice(prev?.blocks.length || 0);
+      const imageEvents = [];
       const pendingIds = new Set(queue.map((e) => e.id));
       const references = new Map(),
         parts = new Set();
@@ -155,8 +157,9 @@ export async function sync(
         const rows = await db.get("blocks", "pending/" + h);
         const refs = new Set();
         for (const row of rows) {
+          if (row.mediaParts || row.media) imageEvents.push(row);
           pendingIds.delete(row.id);
-          for (const part of row.parts || []) {
+          for (const part of partsOf(row)) {
             refs.add(part);
             parts.add(part);
           }
@@ -164,18 +167,26 @@ export async function sync(
         references.set(h, [...refs]);
       });
       await batches([...parts], (h) => download(h, "parts"));
+      const receivedMedia = await imageIds(imageEvents);
       const outgoing = queue.filter((e) => pendingIds.has(e.id));
+      await uploadImages(api, space, outgoing, signal);
       for (const e of outgoing)
-        for (const h of e.parts || [])
+        for (const h of partsOf(e))
           if (!(await db.getKey("settings", space + ":" + h)))
             await upload(h, await db.get("parts", h));
       const added = [];
-      for (let i = 0; i < outgoing.length; i += 256) {
-        const rows = outgoing.slice(i, i + 256),
-          h = await hash(JSON.stringify(rows));
+      for (let i = 0; i < outgoing.length;) {
+        const rows = [];
+        let bytes = 0;
+        while (i < outgoing.length && rows.length < 256 && bytes < 330000) {
+          const item = outgoing[i++];
+          bytes += JSON.stringify(item).length;
+          rows.push(item);
+        }
+        const h = await hash(JSON.stringify(rows));
         if (!known.has(h)) {
           await upload(h, rows);
-          references.set(h, [...new Set(rows.flatMap((e) => e.parts || []))]);
+          references.set(h, [...new Set(rows.flatMap((e) => partsOf(e)))]);
           added.push(h);
           index.blocks.push(h);
         }
@@ -217,6 +228,8 @@ export async function sync(
         }
         const settings = tx.objectStore("settings"),
           blocks = tx.objectStore("blocks");
+        for (const id of receivedMedia)
+          settings.put(true, space + ":image/" + id);
         const totals = (await settings.get("objectTotals")) || {
           count: 0,
           bytes: 0,

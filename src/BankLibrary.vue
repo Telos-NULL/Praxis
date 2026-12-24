@@ -109,7 +109,9 @@ onBeforeUnmount(() => controller.abort());
     <span class="tag">{{ b.category }}</span>
     <h3>{{ b.shortName || b.name }}</h3>
     <p v-if="b.shortName && b.name !== b.shortName">{{ b.name }}</p>
-    <strong>{{ b.count }} 题 · {{ b.chapters }} 章节</strong>
+    <strong
+      >{{ b.count }} 题 · {{ b.chapters }} {{ b.groupName || "章节" }}</strong
+    >
     <small v-if="b.version"> · {{ b.version }}</small>
     <div class="row">
       <small v-for="(n, k) in b.types">{{ k }} {{ n }}</small>

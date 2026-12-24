@@ -24,9 +24,8 @@ defineEmits(["check", "show"]);
             }}{{ online && online !== release ? " → v" + online : "" }}</small
           >
         </summary>
-        <p>当前版本 {{ release }}（{{ version }}）</p>
-        <small v-if="latest">线上提交 {{ latest }}</small
-        ><small v-if="checked"> · 上次检查 {{ checked }}</small>
+        <p>当前版本 {{ release }}</p>
+        <small v-if="checked"> · 上次检查 {{ checked }}</small>
       </details>
       <button v-if="available" class="solid" @click="$emit('show')">
         查看更新</button

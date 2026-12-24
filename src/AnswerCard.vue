@@ -1,4 +1,5 @@
 <script setup>
+import Rich from "./Rich.vue";
 import {
   ref,
   computed,
@@ -141,8 +142,7 @@ function jump(i) {
       <button @click="emit('close')">关闭</button>
     </header>
     <div class="spread">
-      <b>{{ mode }}</b
-      ><small
+      <b>{{ mode }}</b><small
         >{{ summary.done }} / {{ rows.length
         }}<template v-if="summary.accuracy !== null"
           >　正确率 {{ summary.accuracy }}%</template
@@ -224,13 +224,13 @@ function jump(i) {
       </div>
     </div>
     <div v-if="report" class="paper-result">
-      <b>{{ current + 1 }}. {{ rows[current].question }}</b>
+      <b>{{ current + 1 }}. <Rich :text="rows[current].question" /></b>
       <p>
-        作答　{{ rows[current].pick || "未答" }}　参考答案　{{
-          rows[current].answer
-        }}
+        作答　{{ rows[current].pick || "未答" }}　参考答案　<Rich
+          :text="rows[current].answer"
+        />
       </p>
-      {{ rows[current].explanation }}
+      <Rich :text="rows[current].explanation" />
     </div>
     <footer v-else class="spread">
       <button v-if="next >= 0" class="solid" @click="jump(next)">
@@ -240,8 +240,7 @@ function jump(i) {
             : mode === "背题模式"
               ? "下一道未查看"
               : "下一道未答题"
-        }}</button
-      ><button v-if="exam" @click="emit('submit')">交卷</button
+        }}</button><button v-if="exam" @click="emit('submit')">交卷</button
       ><button v-else-if="next < 0" class="solid" @click="emit('submit')">
         完成练习
       </button>

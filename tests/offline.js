@@ -16,9 +16,10 @@ try {
   await p.context().setOffline(true);
   await p.reload();
   await p.waitForSelector("h1");
+  await p.waitForSelector("a[download]");
   assert.ok(
     await p.evaluate(async () => {
-      const f = await fetch(document.querySelector("a").href);
+      const f = await fetch(document.querySelector("a[download]").href);
       return f.ok && (await f.blob()).size > 3000;
     }),
   );

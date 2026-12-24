@@ -38,7 +38,7 @@ test("发布模板与 Praxis 导出模板一致", async () => {
     ),
   );
   const generated = await Zip.loadAsync(await workbook());
-  for (const n of [1, 2, 3]) {
+  for (const n of [1, 2, 3, 4]) {
     const path = "xl/worksheets/sheet" + n + ".xml";
     const content = await published.file(path).async("string");
     assert.equal(content, await generated.file(path).async("string"));

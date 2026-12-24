@@ -182,10 +182,22 @@ async function sync() {
 try {
   const a = (p = await open(1180));
   if (process.env.SHOT) await p.screenshot({ path: "test-results/home.png" });
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const h = createHash("sha256").update(png).digest("hex");
+  const illustrated = structuredClone(rows);
+  illustrated[0][3] += "[[图:" + h + "]]";
+  illustrated[0][13] = "[[图:" + h + "]]";
   await p.locator("input[type=file]").setInputFiles({
     name: "test.xlsx",
     mimeType: "application/octet-stream",
-    buffer: Buffer.from(await workbook(["综合测试"], rows)),
+    buffer: Buffer.from(
+      await workbook(["综合测试"], illustrated, {
+        [h]: new Blob([png], { type: "image/png" }),
+      }),
+    ),
   });
   await p.getByText("确认导入").waitFor();
   await p.goBack();
@@ -195,6 +207,7 @@ try {
   await click("顺序练习");
   await p.locator(".option").nth(1).click();
   await click("下一题");
+  await p.getByText(/2 \/ 5/).waitFor();
   await p.reload();
   await p
     .locator(".hero .primary, section > button.solid")
@@ -238,11 +251,16 @@ try {
   await sync();
   assert.ok(!readme().includes("我的说明"));
   console.log("uploaded", files.size);
+  assert.equal(
+    [...files.keys()].filter((k) => k.startsWith("praxis-v3/media/")).length,
+    1,
+  );
   const b = (p = await open(390));
   await interrupted("read");
   await p.getByText("综合测试", { exact: true }).last().waitFor();
   assert.ok(await p.evaluate(() => document.body.scrollWidth <= innerWidth));
   await click("顺序练习");
+  await p.locator(".question-card .picture img").waitFor();
   await p.locator(".option").first().click();
   p.once("dialog", (d) => d.accept());
   await click("结束练习");
@@ -278,6 +296,12 @@ try {
   const download = p.waitForEvent("download");
   await click("导出完整备份");
   const path = await (await download).path();
+  assert.equal(
+    JSON.parse(
+      gunzipSync(await (await import("node:fs/promises")).readFile(path)),
+    ).media[h],
+    png.toString("base64"),
+  );
   p = await open(390);
   p.on("dialog", (d) => d.accept());
   await click("我的");

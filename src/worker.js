@@ -1,3 +1,6 @@
+import { stage, mark, localImage, partsOf, imageIds } from "./media.js";
+import { ids, packageBank, imageBlob } from "./assets.js";
+import Zip from "./zip.js";
 import { duplicates, marking } from "./practice.js";
 import { parse, exportRows } from "./import.js";
 import { workbook } from "./book.js";
@@ -12,12 +15,25 @@ import {
 } from "./data.js";
 async function run({ op, file, qs, meta, rows, config }) {
   if (op === "parse") {
-    const p = await parse(file);
+    let n = 0;
+    const p = await parse(file, async (h, b) => {
+      await stage(h, b, config?.task);
+      postMessage({ step: "读取图片 " + ++n });
+    });
     p.duplicates = duplicates(p.qs);
     return p;
   }
   if (op === "duplicates") return duplicates(await loadParts(config.parts));
-  if (op === "export") return workbook(meta, rows || exportRows(qs));
+  if (op === "export" || op === "package") {
+    const media = {};
+    for (const h of ids(qs)) {
+      media[h] = await localImage(h);
+      if (!media[h]) throw Error("图片未就绪，请下载后重试");
+    }
+    return op === "package"
+      ? packageBank(Zip, meta, qs, media)
+      : workbook(meta, rows || exportRows(qs), media, qs);
+  }
   if (op === "save") return saveParts(qs);
   if (op === "sync")
     return sync(
@@ -27,7 +43,12 @@ async function run({ op, file, qs, meta, rows, config }) {
       (committed) => postMessage({ committed }),
     );
   const db = await database;
-  if (op === "project") return readProjection(db);
+  if (op === "project") {
+    const states = await readProjection(db);
+    for (const s of states)
+      if (s.bank.mediaParts?.length) s.bank.media = await imageIds([s.bank]);
+    return states;
+  }
   if (op === "history") {
     const tx = db.transaction("events"),
       idx = tx.store.index("history"),
@@ -66,10 +87,21 @@ async function run({ op, file, qs, meta, rows, config }) {
   if (op === "backup") {
     const events = await db.getAll("events"),
       parts = {};
-    for (const h of new Set(events.flatMap((e) => e.parts || [])))
+    for (const h of new Set(events.flatMap((e) => partsOf(e))))
       parts[h] = await db.get("parts", h);
+    const media = {};
+    for (const h of await imageIds(events)) {
+      const blob = await localImage(h);
+      if (!blob) throw Error("图片缺失，无法完整备份");
+      media[h] = await new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(r.result.split(",")[1]);
+        r.onerror = reject;
+        r.readAsDataURL(blob);
+      });
+    }
     return await new Response(
-      new Blob([JSON.stringify({ format: "praxis/3", events, parts })])
+      new Blob([JSON.stringify({ format: "praxis/3", events, parts, media })])
         .stream()
         .pipeThrough(new CompressionStream("gzip")),
     ).blob();
@@ -81,10 +113,20 @@ async function run({ op, file, qs, meta, rows, config }) {
       ).text(),
     );
     if (data.format !== "praxis/3") throw Error("备份格式错误");
-    for (const h of new Set(data.events.flatMap((e) => e.parts || []))) {
+    for (const h of new Set(data.events.flatMap((e) => partsOf(e)))) {
       if ((await hash(JSON.stringify(data.parts[h]))) !== h)
         throw Error("备份不完整");
       await db.put("parts", data.parts[h], h);
+    }
+    for (const h of await imageIds(data.events)) {
+      if (!data.media?.[h]) throw Error("备份缺少图片");
+      await stage(
+        h,
+        await imageBlob(
+          Uint8Array.from(atob(data.media[h]), (x) => x.charCodeAt(0)),
+        ),
+      );
+      await mark(h, { permanent: true });
     }
     await insert(data.events);
   }
