@@ -84,6 +84,12 @@ try {
     await p.locator(".theme-cycle").click();
     await p.waitForSelector("html.dark");
     await p.waitForTimeout(720);
+    assert.match(
+      await p.evaluate(() =>
+        document.documentElement.style.getPropertyValue("--theme-start"),
+      ),
+      /^circle/,
+    );
     await p.locator("input[type=file]").setInputFiles({
       name: "test.xlsx",
       mimeType: "application/octet-stream",
@@ -151,6 +157,30 @@ try {
     );
     await click("我的");
     await p.getByText(/当前版本 \d+\.\d+\.\d+（b333333）/).waitFor();
+    const tabs = p.locator(".theme-tabs button");
+    const idle = () =>
+      p.waitForFunction(() => !document.documentElement.dataset.themeFx);
+    for (const index of [0, 1]) {
+      await tabs.nth(index).click({ position: { x: 6, y: 12 } });
+      await p.waitForSelector(index ? "html.dark" : "html:not(.dark)");
+      const start = await p.evaluate(() =>
+        document.documentElement.style.getPropertyValue("--theme-start"),
+      );
+      assert.match(start, /^inset.*round 10px/);
+      const box = await tabs.nth(index).boundingBox();
+      assert.ok(Math.abs(parseFloat(start.split(" ")[3]) - box.x) < 2);
+      await idle();
+      assert.equal(await tabs.nth(index).getAttribute("aria-pressed"), "true");
+    }
+    await tabs.nth(2).click();
+    await p.emulateMedia({ colorScheme: "light" });
+    await p.waitForSelector("html[data-theme-fx=fade]");
+    await idle();
+    const motion = p.locator(".theme-motion input");
+    await motion.uncheck();
+    await tabs.nth(1).click();
+    await p.waitForSelector("html.dark:not([data-theme-fx])");
+    await motion.check();
     await click("首页");
     await click("继续上次练习");
     await p.getByText(/3 \/ 9/).waitFor();

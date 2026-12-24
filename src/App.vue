@@ -2748,10 +2748,18 @@ watch(frame, async (key) => {
       <template v-if="page === 4">
         <section>
           <h3>外观设置</h3>
-          <div class="row">
+          <div
+            class="theme-tabs"
+            role="group"
+            aria-label="外观模式"
+            :style="{
+              '--tab': themes.findIndex((t) => t.id === prefs.themeMode),
+            }"
+          >
             <button
               v-for="t in themes"
-              :class="{ selected: prefs.themeMode === t.id }"
+              :key="t.id"
+              :aria-pressed="prefs.themeMode === t.id"
               @click="chooseTheme(t.id, $event)"
             >
               <component :is="t.icon" />{{ t.label
@@ -2759,10 +2767,12 @@ watch(frame, async (key) => {
             </button>
           </div>
           <p>当前为{{ dark ? "夜间" : "白天" }}模式</p>
-          <label
-            ><input type="checkbox" v-model="prefs.themeAnimation" />
-            主题切换动画</label
-          >
+          <label class="auto-switch theme-motion"
+            >主题切换动画<input
+              type="checkbox"
+              role="switch"
+              v-model="prefs.themeAnimation"
+          /></label>
         </section>
         <section>
           <details class="manage">

@@ -455,6 +455,20 @@ aside {
       fill 0.2s ease,
       stroke 0.2s ease;
   }
+  :root[data-theme-fx] .theme-tabs {
+    view-transition-name: theme-tabs;
+  }
+  ::view-transition-group(theme-tabs) {
+    animation: none;
+    z-index: 2;
+  }
+  ::view-transition-old(theme-tabs) {
+    display: none;
+  }
+  ::view-transition-new(theme-tabs) {
+    animation: none;
+    mix-blend-mode: normal;
+  }
   /* Keep controls live above the shrinking snapshot. */
   :root[data-theme-fx] .theme-cycle {
     view-transition-name: theme-control;
@@ -492,31 +506,24 @@ aside {
   :root[data-theme-fx="shrink"]::view-transition-old(root) {
     animation: reveal-theme var(--theme-time) cubic-bezier(0.45, 0.05, 0.32, 1)
       both;
-    mask-image: radial-gradient(
-      circle at var(--theme-origin),
-      #000 calc(var(--wave-radius) - var(--theme-edge)),
-      transparent var(--wave-radius)
-    );
+    animation-name: reveal-theme, theme-fade;
+    animation-duration: var(--theme-time), 80ms;
   }
   :root[data-theme-fx="shrink"]::view-transition-old(root) {
     z-index: 1;
     animation-direction: reverse;
+    animation-delay: 0ms, 380ms;
   }
   :root[data-theme-fx="fade"]::view-transition-new(root) {
-    animation: theme-fade 0.4s ease-in-out both;
+    animation: theme-fade 350ms ease-in-out both;
   }
-}
-@property --wave-radius {
-  syntax: "<length>";
-  inherits: false;
-  initial-value: 0px;
 }
 @keyframes reveal-theme {
   from {
-    --wave-radius: 0px;
+    clip-path: var(--theme-start);
   }
   to {
-    --wave-radius: var(--theme-limit);
+    clip-path: var(--theme-end);
   }
 }
 @keyframes theme-fade {
@@ -1324,5 +1331,62 @@ aside {
   }
   .animated progress::-webkit-progress-value {
     transition: width 0.22s;
+  }
+}
+
+.theme-tabs,
+.theme-motion {
+  max-width: 510px;
+}
+.theme-tabs {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 4px;
+  border-radius: 14px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+.theme-tabs::before {
+  content: "";
+  position: absolute;
+  inset: 4px auto 4px 4px;
+  width: calc((100% - 8px) / 3);
+  transform: translateX(calc(var(--tab) * 100%));
+  background: var(--soft);
+  border-radius: 10px;
+  box-shadow: 0 1px 3px #0001;
+}
+.theme-tabs button {
+  position: relative;
+  background: transparent;
+  color: var(--muted);
+  padding: 10px 2px;
+  min-height: 44px;
+  gap: 6px;
+  border-radius: 10px;
+}
+.theme-tabs button:is(:hover, [aria-pressed="true"]) {
+  color: var(--green);
+}
+.theme-motion {
+  justify-content: space-between;
+}
+main.fx .theme-tabs::before {
+  transition:
+    transform 240ms cubic-bezier(0.25, 0.8, 0.3, 1),
+    background-color 240ms;
+}
+main.fx .theme-tabs button {
+  transition:
+    color 240ms,
+    transform 120ms;
+}
+@media (max-width: 540px) {
+  .theme-tabs button {
+    flex-direction: column;
+    font-size: 13px;
+    gap: 3px;
+    padding: 7px 0;
   }
 }
