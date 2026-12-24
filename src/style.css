@@ -453,3 +453,334 @@ aside {
     font-size: 21px;
   }
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-theme-fx="fallback"],
+  :root[data-theme-fx="fallback"] * {
+    transition:
+      color 0.2s ease,
+      background-color 0.2s ease,
+      border-color 0.2s ease,
+      fill 0.2s ease,
+      stroke 0.2s ease;
+  }
+  /* Keep controls live above the shrinking snapshot. */
+  :root[data-theme-fx] .theme-cycle {
+    view-transition-name: theme-control;
+  }
+  :root[data-theme-fx] .theme-status {
+    view-transition-name: theme-tip;
+  }
+  ::view-transition-group(theme-control),
+  ::view-transition-group(theme-tip) {
+    animation: none;
+    z-index: 2;
+  }
+  ::view-transition-old(theme-control),
+  ::view-transition-old(theme-tip) {
+    animation: none;
+    opacity: 0;
+  }
+  ::view-transition-new(theme-control),
+  ::view-transition-new(theme-tip) {
+    animation: none;
+    mix-blend-mode: normal;
+  }
+  :root[data-theme-fx]::view-transition {
+    pointer-events: none;
+  }
+  :root[data-theme-fx]::view-transition-group(root) {
+    animation: none;
+  }
+  :root[data-theme-fx]::view-transition-old(root),
+  :root[data-theme-fx]::view-transition-new(root) {
+    animation: none;
+    mix-blend-mode: normal;
+  }
+  :root[data-theme-fx="expand"]::view-transition-new(root),
+  :root[data-theme-fx="shrink"]::view-transition-old(root) {
+    animation: reveal-theme var(--theme-time) cubic-bezier(0.45, 0.05, 0.32, 1)
+      both;
+    mask-image: radial-gradient(
+      circle at var(--theme-origin),
+      #000 calc(var(--wave-radius) - var(--theme-edge)),
+      transparent var(--wave-radius)
+    );
+  }
+  :root[data-theme-fx="shrink"]::view-transition-old(root) {
+    z-index: 1;
+    animation-direction: reverse;
+  }
+  :root[data-theme-fx="fade"]::view-transition-new(root) {
+    animation: theme-fade 0.4s ease-in-out both;
+  }
+}
+@property --wave-radius {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@keyframes reveal-theme {
+  from {
+    --wave-radius: 0px;
+  }
+  to {
+    --wave-radius: var(--theme-limit);
+  }
+}
+@keyframes theme-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+  button:active {
+    transform: none;
+  }
+}
+.theme-status {
+  position: absolute;
+  right: 20px;
+  top: 68px;
+  z-index: 6;
+  background: var(--ink);
+  color: var(--panel);
+  border-radius: 12px;
+  padding: 8px 15px;
+  pointer-events: none;
+}
+.theme-status:empty {
+  display: none;
+}
+.theme-status:not(:empty),
+dialog[open],
+.front,
+article {
+  animation: enter 0.22s ease-out;
+}
+@keyframes enter {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+dialog {
+  position: fixed;
+  inset: auto 24px 24px auto;
+  margin: 0;
+  width: 370px;
+  max-width: calc(100vw - 30px);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  padding: 0;
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 12px 50px #09262230;
+  z-index: 20;
+}
+dialog::backdrop {
+  background: #031a1b66;
+  backdrop-filter: blur(3px);
+}
+.update-box {
+  padding: 18px 22px 24px;
+}
+.update-box > b,
+.update-box .spread b {
+  font-size: 18px;
+}
+.update-box > .row {
+  display: flex;
+  justify-content: flex-end;
+}
+.front {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 38vh;
+  gap: 38px;
+  padding: 24px 8%;
+  background: var(--bg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin-bottom: 15px;
+}
+.front strong {
+  font-size: clamp(20px, 2vw, 27px);
+  font-weight: 600;
+}
+.front span {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--green);
+  font-size: 14px;
+}
+.solution {
+  display: flex;
+  align-items: start;
+  gap: 30px;
+  margin-bottom: 16px;
+}
+.solution > div:first-child {
+  min-width: 0;
+  flex: 1;
+}
+article {
+  border-top: 1px solid var(--line);
+  padding-top: 20px;
+}
+article b {
+  color: var(--green);
+}
+article p {
+  color: var(--ink);
+  white-space: pre-wrap;
+  line-height: 1.95;
+  font-size: 17px;
+}
+.rail {
+  position: sticky;
+  top: clamp(12px, 20vh, 180px);
+  display: grid;
+  gap: 12px;
+  width: 124px;
+  animation: slide-in 0.22s ease-out;
+}
+@keyframes slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+}
+.rail button {
+  flex-direction: column;
+  gap: 2px;
+  min-height: min(106px, 23dvh);
+  font-size: 17px;
+  transition: transform 0.12s;
+}
+.rail button:active,
+.rail .picked {
+  transform: scale(0.94);
+}
+.rail small {
+  font-size: 12px;
+  color: inherit;
+  font-weight: 400;
+}
+button.known,
+button.forgotten,
+button.fuzzy {
+  background: color-mix(in srgb, currentColor 10%, var(--panel));
+  border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+}
+.known {
+  color: var(--green);
+}
+.forgotten {
+  color: #b74442;
+}
+.fuzzy {
+  color: #965901;
+}
+.dark .forgotten {
+  color: #ffa39c;
+}
+.dark .fuzzy {
+  color: #ffcb79;
+}
+.distribution {
+  margin-bottom: 24px;
+}
+.distribution > div {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 74px 1fr 52px;
+  gap: 10px;
+}
+.distribution progress {
+  height: 11px;
+}
+@media (max-width: 820px) {
+  dialog {
+    inset: 0;
+    margin: auto;
+    max-height: 85dvh;
+  }
+  .update-box > .row {
+    flex-direction: column-reverse;
+  }
+  .update-box > .row button {
+    width: 100%;
+  }
+  .solution {
+    gap: 12px;
+  }
+  .rail {
+    width: 60px;
+    gap: 9px;
+    top: min(15vh, 76px);
+  }
+  .rail button {
+    padding: 7px 0;
+    min-height: min(86px, 20dvh);
+    font-size: 15px;
+  }
+  article p {
+    font-size: 16px;
+  }
+  .theme-status {
+    top: 58px;
+  }
+}
+@media (max-height: 480px) {
+  .rail svg {
+    display: none;
+  }
+  .rail button {
+    min-height: 0;
+    padding: 3px;
+  }
+  .rail {
+    top: 6px;
+    gap: 5px;
+  }
+}
+
+.browse-item {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.browse-item > .list {
+  flex: 1;
+  min-width: 0;
+}
+.stem,
+.list {
+  overflow-wrap: anywhere;
+}
+.solution {
+  animation: enter 0.18s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .solution,
+  .rail,
+  dialog[open],
+  .front,
+  article,
+  .theme-status {
+    animation: none !important;
+  }
+}

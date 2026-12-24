@@ -1,5 +1,5 @@
 <script setup>
-import { ref, shallowRef, computed, onMounted, watch } from "vue";
+import { nextTick, ref, shallowRef, computed, onMounted, watch } from "vue";
 import {
   House,
   Library,
@@ -36,14 +36,30 @@ import {
 import { correct } from "./import.js";
 import { kinds, ABC, fields } from "./book.js";
 import { seal, unlock } from "./vault.js";
+import { prefs, themes, useTheme } from "./theme.js";
+import { useUpdates } from "./updates.js";
+import {
+  dayKey,
+  forecast,
+  ratings,
+  practiceModes,
+  isDue,
+  summary,
+  rebuildList,
+} from "./memory.js";
+import Recall from "./Recall.vue";
+import UpdatePrompt from "./UpdatePrompt.vue";
+const { dark, hint, chooseTheme, cycleTheme } = useTheme();
+const loaded = ref(false),
+  writing = ref(0),
+  saving = ref(false);
 const nav = ["首页", "题库", "刷题", "统计", "我的"],
   icons = [House, Library, BookOpen, ChartColumn, UserRound];
 const page = ref(0),
-  dark = ref(localStorage.dark === "true"),
   notice = ref(""),
   busy = ref(""),
   catalog = shallowRef([]),
-  current = ref(localStorage.bank || ""),
+  current = ref(localStorage.praxisV2Bank || ""),
   questions = shallowRef([]),
   tick = ref(0),
   preview = shallowRef(),
@@ -71,7 +87,7 @@ const page = ref(0),
   stats = ref(),
   pendingRefresh = ref(false);
 const db = database,
-  channel = new BroadcastChannel("praxis-updates");
+  channel = new BroadcastChannel("praxis-v2-updates");
 
 const bank = computed(() => catalog.value.find((s) => s.b === current.value)),
   active = computed(() =>
@@ -97,16 +113,56 @@ const history = computed(() => {
   tick.value;
   return bank.value?.history || [];
 });
+const day = computed(() => dayKey(now.value));
+const memory = computed(() => {
+  tick.value;
+  return bank.value && summary(bank.value, questions.value, day.value);
+});
+const details = ref(null);
+async function showHistory(x) {
+  details.value = {
+    x,
+    rows: await job("history", {
+      config: { b: current.value, q: x.id, epoch: bank.value.epoch },
+    }),
+  };
+  await nextTick();
+  document.getElementById("study-log")?.scrollIntoView();
+}
+const safeUpdate = computed(
+  () =>
+    loaded.value &&
+    !busy.value &&
+    !preview.value &&
+    !syncing.value &&
+    !writing.value &&
+    !saving.value &&
+    !details.value &&
+    !(session.value && (page.value === 2 || session.value.mode === "模拟考试")),
+);
+const {
+  version,
+  checking,
+  checkUpdate,
+  waiting,
+  later,
+  upgrade,
+  available,
+  latest,
+  status,
+  checked,
+  show,
+} = useUpdates(safeUpdate, message);
 const metrics = computed(() => {
   tick.value;
   const h = bank.value;
   return {
     today: h?.days[new Date(now.value).toDateString()] || 0,
-    accuracy: h?.attempts
-      ? Math.round((100 * h.right) / h.attempts) + "%"
+    accuracy: h?.objective
+      ? Math.round((100 * h.right) / h.objective) + "%"
       : "—",
     wrong: questions.value.filter((q) => state(q).wrong).length,
-    due: questions.value.filter((q) => state(q).due <= now.value).length,
+    due: questions.value.filter((q) => isDue(state(q), day.value)).length,
     stars: questions.value.filter((q) => state(q).star).length,
   };
 });
@@ -130,8 +186,7 @@ const filtered = computed(() =>
     (q) =>
       (!chapter.value || q.c === chapter.value) &&
       (kind.value === "" || q.k === kind.value) &&
-      (!query.value ||
-        [q.n, q.t, q.tags, ...q.o].join(" ").includes(query.value)),
+      (!query.value || [q.n, q.t, ...q.o].join(" ").includes(query.value)),
   ),
 );
 watch([query, chapter, kind], () => (offset.value = 0));
@@ -184,7 +239,7 @@ async function reload(id = current.value) {
   pendingRefresh.value = false;
 }
 async function select(s) {
-  current.value = localStorage.bank = s?.b || "";
+  current.value = localStorage.praxisV2Bank = s?.b || "";
   questions.value = s ? await loadParts(s.bank.parts) : [];
   plan.value = { ...s?.plan };
   query.value = chapter.value = kind.value = "";
@@ -202,6 +257,8 @@ async function select(s) {
       saved.ids = await (await db).get("settings", "list/" + saved.id);
       if (!saved.ids) return;
       const remote = s.tasks.get(saved.id);
+      saved.ids = rebuildList(saved.ids, remote);
+      if (remote?.subjective) saved.subjective = remote.subjective;
       if (
         remote &&
         remote.i > saved.i + Number(saved.result !== null) &&
@@ -225,6 +282,14 @@ function changed() {
   if (config.value.auto && pending.value >= 30) sync(false);
 }
 async function record(e) {
+  writing.value++;
+  try {
+    await commitEvent(e);
+  } finally {
+    writing.value--;
+  }
+}
+async function commitEvent(e) {
   await insert([e]);
   pending.value++;
   changed();
@@ -240,6 +305,7 @@ function action(type, data = {}, s = bank.value) {
   return record(event(s.b, type, { epoch: s.epoch, ...data }));
 }
 function go(i) {
+  details.value = null;
   if (i === 0) {
     chapter.value = kind.value = query.value = "";
   }
@@ -273,17 +339,6 @@ function openFile(file) {
     page.value = 1;
   });
 }
-function report() {
-  safe("正在生成报告", async () =>
-    download(
-      await job("export", {
-        meta: preview.value.meta,
-        rows: preview.value.rows,
-      }),
-      "题库错误报告.xlsx",
-    ),
-  );
-}
 function exportBook(s) {
   safe("生成 Excel", async () =>
     download(
@@ -312,17 +367,23 @@ function commit() {
     const s = active.value.find((x) => x.b === target.value);
     if (!s) throw Error("请选择目标题库");
     const old = await loadParts(s.bank.parts),
-      map = new Map(old.map((q) => [q.id, q])),
+      map = new Map(),
       matches = new Map(),
       used = new Set();
     for (const q of old) {
-      const key = JSON.stringify([q.t, q.o]);
+      const key = JSON.stringify([q.k, q.t, q.o]);
+      const code = JSON.stringify([q.c, q.n, q.k]);
+      map.set(code, map.has(code) ? null : q);
       matches.set(key, matches.has(key) ? null : q);
     }
     let modified = 0,
       added = 0;
     const next = qs.map((q) => {
-      const prev = map.get(q.id) || matches.get(JSON.stringify([q.t, q.o]));
+      const key = JSON.stringify([q.k, q.t, q.o]),
+        same = map.get(JSON.stringify([q.c, q.n, q.k]));
+      const prev = matches.get(key) || (same && same.t === q.t ? same : null);
+      if (matches.has(key) && !prev)
+        throw Error("重复题目无法唯一匹配，请检查章节和题号");
       if (!prev) {
         added++;
         return q;
@@ -391,9 +452,10 @@ const tasks = computed(() => {
 });
 async function resume(task) {
   if (session.value && !confirm("切换到这份练习？")) return;
-  const ids = await loadParts(task.parts);
+  const base = await loadParts(task.parts),
+    ids = rebuildList(base, task);
   session.value = { ...task, ids };
-  await (await db).put("settings", ids, "list/" + task.id);
+  await (await db).put("settings", base, "list/" + task.id);
   pick.value = "";
   result.value = null;
   go(2);
@@ -408,6 +470,7 @@ const modes = [
   "到期复习",
   "背题模式",
   "模拟考试",
+  "智能记忆",
 ];
 const symbols = [
   BookOpen,
@@ -418,10 +481,29 @@ const symbols = [
   CalendarDays,
   Target,
   GraduationCap,
+  BookOpen,
 ];
 const lookup = computed(() => new Map(questions.value.map((q) => [q.id, q])));
 const q = computed(() => lookup.value.get(session.value?.ids[session.value.i]));
-const exam = computed(() => session.value?.mode === "模拟考试");
+const exam = computed(
+  () => session.value?.mode === "模拟考试" && !session.value.grading,
+);
+async function examRecall() {
+  const s = session.value;
+  (s.oral ??= []).push(s.i);
+  await next();
+}
+async function endExam() {
+  const s = session.value;
+  if (s?.oral?.length && !s.grading) {
+    s.grading = true;
+    s.i = s.oral.shift();
+    pick.value = "";
+    result.value = null;
+    go(2);
+    await persist();
+  } else await finish();
+}
 const shown = computed(
   () => result.value !== null || session.value?.mode === "背题模式",
 );
@@ -431,7 +513,15 @@ const answer = computed(() =>
 const left = computed(() =>
   Math.max(0, Math.ceil(((session.value?.until || 0) - now.value) / 1000)),
 );
-function persist() {
+async function persist() {
+  writing.value++;
+  try {
+    await savePosition();
+  } finally {
+    writing.value--;
+  }
+}
+function savePosition() {
   const s = session.value;
   return s
     ? db.then((d) =>
@@ -441,6 +531,7 @@ function persist() {
             JSON.stringify({
               ...s,
               ids: undefined,
+              inserts: undefined,
               pick: pick.value,
               result: result.value,
             }),
@@ -459,20 +550,34 @@ async function start(mode, one) {
     错题训练: (v) => v.wrong,
     未刷练习: (v) => v.round !== bank.value.round,
     收藏练习: (v) => v.star,
-    到期复习: (v) => v.due <= Date.now(),
+    到期复习: (v) => isDue(v, day.value),
+    会: (v) => v.rating === "known",
+    不会: (v) => v.rating === "forgotten",
+    模糊: (v) => v.rating === "fuzzy",
+    顽固题: (v) => v.need && v.repeats >= 5,
   };
   if (filter[mode]) pool = pool.filter((x) => filter[mode](state(x)));
   if (mode === "今日任务") {
     const review = pool
-      .filter((x) => state(x).due <= Date.now() || state(x).wrong)
+      .filter((x) => isDue(state(x), day.value))
       .sort((a, b) => state(a).due - state(b).due)
-      .slice(0, bank.value.plan.review);
+      .slice(
+        0,
+        Math.max(0, bank.value.plan.review - memory.value.today.review),
+      );
     pool = [
       ...new Set([
         ...review,
         ...pool
           .filter((x) => state(x).round !== bank.value.round)
-          .slice(0, daily.value),
+          .slice(
+            0,
+            Math.max(
+              0,
+              daily.value -
+                (bank.value.plan.date ? 0 : memory.value.today.fresh),
+            ),
+          ),
       ]),
     ];
   }
@@ -494,6 +599,7 @@ async function start(mode, one) {
     i: 0,
     ids: pool.map((q) => q.id),
     hits: 0,
+    subjective: 0,
     count: 0,
     until:
       mode === "模拟考试"
@@ -510,6 +616,7 @@ async function start(mode, one) {
       parts,
       total: list.length,
     });
+    e.id = task.id;
     await insert([e]);
     bank.value.tasks.set(e.id, e);
     pending.value++;
@@ -531,29 +638,66 @@ function choose(letter) {
   if (q.value.k !== 1) submit();
   else persist();
 }
-async function submit(self) {
-  if (result.value !== null || !pick.value.trim()) return;
-  const ok = self ?? correct(q.value, pick.value),
-    s = session.value;
-  result.value = ok;
-  s.count++;
-  if (ok) s.hits++;
-  await action("answer", {
-    round: s.round,
-    q: q.value.id,
-    ok,
-    pick: pick.value,
-    session: s.id,
-    position: s.i,
-    count: s.count,
-    hits: s.hits,
-  });
-  await persist();
-  if (exam.value) next();
+async function submit(rating) {
+  if (saving.value || result.value !== null || (!rating && !pick.value.trim()))
+    return;
+  const s = session.value,
+    x = q.value,
+    subjective = x.k === 4,
+    ok = subjective ? rating === "known" : correct(x, pick.value);
+  rating = rating || (ok ? "known" : "forgotten");
+  const today = dayKey(Date.now()),
+    v = forecast(state(x), rating, today);
+  const insertAt =
+    practiceModes.includes(s.mode) &&
+    v.need &&
+    v.repeats < 5 &&
+    s.ids.length - s.i > 1
+      ? Math.min(s.ids.length, s.i + 1 + v.gap)
+      : null;
+  saving.value = true;
+  try {
+    const count = s.count + 1,
+      hits = s.hits + Number(!subjective && ok),
+      selfCount = (s.subjective || 0) + Number(subjective);
+    await action("answer", {
+      round: s.round,
+      q: x.id,
+      ok,
+      rating,
+      subjective,
+      day: today,
+      insertAt,
+      mode: s.mode,
+      reviewPolicy: 1,
+      pick: subjective ? ratings[rating] : pick.value,
+      session: s.id,
+      position: s.i,
+      count,
+      hits,
+      selfCount,
+    });
+    if (insertAt !== null) s.ids.splice(insertAt, 0, x.id);
+    Object.assign(s, { count, hits, subjective: selfCount });
+    result.value = ok;
+    if (exam.value || subjective) await next();
+    else await persist();
+  } catch (err) {
+    message("保存失败：" + err.message);
+  } finally {
+    saving.value = false;
+  }
 }
 async function next() {
   if (!session.value) return;
-  if (session.value.i + 1 >= session.value.ids.length) return finish();
+  if (session.value.grading) {
+    if (!session.value.oral.length) return finish();
+    session.value.i = session.value.oral.shift();
+    pick.value = "";
+    result.value = null;
+    return persist();
+  }
+  if (session.value.i + 1 >= session.value.ids.length) return endExam();
   session.value.i++;
   result.value = null;
   pick.value = "";
@@ -562,22 +706,28 @@ async function next() {
 async function finish() {
   const s = session.value;
   if (!s) return;
-  session.value = null;
-  result.value = null;
-  pick.value = "";
-  go(3);
-  await (await db).delete("settings", "session/" + current.value);
-  await (await db).delete("settings", "list/" + s.id);
-  bank.value.tasks.delete(s.id);
-  if (s.mode !== "背题模式")
-    await action("score", {
-      session: s.id,
-      mode: s.mode,
-      hits: s.hits,
-      count: s.count,
-      total: s.ids.length,
-    });
-  if (config.value.auto) sync(false);
+  writing.value++;
+  try {
+    session.value = null;
+    result.value = null;
+    pick.value = "";
+    go(3);
+    await (await db).delete("settings", "session/" + current.value);
+    await (await db).delete("settings", "list/" + s.id);
+    bank.value.tasks.delete(s.id);
+    if (s.mode !== "背题模式")
+      await action("score", {
+        session: s.id,
+        mode: s.mode,
+        hits: s.hits,
+        count: s.count,
+        total: s.ids.length,
+        subjective: s.subjective || 0,
+      });
+    if (config.value.auto) sync(false);
+  } finally {
+    writing.value--;
+  }
 }
 function reset(type) {
   if (
@@ -628,7 +778,7 @@ async function sync(manual = true) {
         throw e;
       }
     };
-    stats.value = await navigator.locks.request("praxis-sync", run);
+    stats.value = await navigator.locks.request("praxis-v2-sync", run);
     syncStatus.value = "已同步 " + new Date().toLocaleTimeString();
     pending.value = await (await db).count("queue");
     if (!stats.value.pulled) return;
@@ -655,6 +805,7 @@ onMounted(async () => {
   config.value = (await d.get("settings", "config")) || config.value;
   vault.value = await d.get("settings", "vault");
   await reload();
+  loaded.value = true;
   setInterval(() => {
     if (
       !exam.value &&
@@ -662,7 +813,7 @@ onMounted(async () => {
     )
       return;
     now.value = Date.now();
-    if (exam.value && !left.value) finish();
+    if (exam.value && !left.value && !saving.value) endExam();
   }, 1000);
   setInterval(() => sync(false), 120000);
   window.addEventListener("online", () => sync(false));
@@ -679,15 +830,11 @@ async function forget() {
   await d.put("settings", { ...config.value }, "config");
   message("已关闭自动同步并清除本机令牌");
 }
-function toggleTheme() {
-  dark.value = !dark.value;
-  localStorage.dark = dark.value;
-}
 function remove(s) {
   if (s.deleted || confirm("移入回收站？可以在题库页恢复。"))
     action("remove", { value: !s.deleted }, s);
 }
-function version(s, id) {
+function restoreVersion(s, id) {
   const v = s.versions.find((x) => x.id === id);
   if (v && confirm("恢复这个题库版本？历史作答会保留。"))
     record(
@@ -708,7 +855,7 @@ const chapterStats = computed(() => {
       c = map.get(x.c) || { total: 0, done: 0, right: 0, count: 0 };
     c.total++;
     c.done += Number(v.round === bank.value.round);
-    c.count += v.count || 0;
+    c.count += v.objective || 0;
     c.right += v.right || 0;
     map.set(x.c, c);
   }
@@ -735,12 +882,26 @@ const chapterStats = computed(() => {
           <button @click="go(4)" class="cloud">
             <Cloud />{{ syncing || syncStatus }}
             <em v-if="pending">{{ pending }}</em></button
-          ><button aria-label="切换主题" @click="toggleTheme">
-            <Sun v-if="dark" /><Moon v-else />
+          ><button
+            class="theme-cycle"
+            aria-label="切换主题"
+            :title="themes.find((t) => t.id === prefs.themeMode).label"
+            @click="cycleTheme"
+          >
+            <component
+              :is="themes.find((t) => t.id === prefs.themeMode).icon"
+            />
           </button>
+          <span class="theme-status" role="status">{{ hint }}</span>
         </div>
       </div>
     </header>
+    <UpdatePrompt
+      v-if="waiting"
+      :latest="latest"
+      @later="later"
+      @upgrade="upgrade"
+    />
     <main
       @dragover.prevent
       @drop.prevent="openFile($event.dataTransfer.files[0])"
@@ -847,10 +1008,7 @@ const chapterStats = computed(() => {
               第 {{ line }} 行　{{ error }}
             </p>
           </div>
-          <button v-if="preview.errors.length" @click="report" class="solid">
-            下载错误报告
-          </button>
-          <div v-else class="row">
+          <div v-if="!preview.errors.length" class="row">
             <select v-model="strategy">
               <option
                 v-for="s in active.length
@@ -921,7 +1079,7 @@ const chapterStats = computed(() => {
             <select
               v-if="s.versions.length > 1"
               @change="
-                version(s, $event.target.value);
+                restoreVersion(s, $event.target.value);
                 $event.target.value = '';
               "
             >
@@ -939,7 +1097,7 @@ const chapterStats = computed(() => {
             <span class="tag">本轮进度　{{ done }} / {{ total }}</span>
             <h2>{{ name(bank) }}</h2>
             <p>
-              今日已答 {{ metrics.today }} 道　·　累计正确率
+              今日已答 {{ metrics.today }} 道　·　客观题正确率
               {{ metrics.accuracy }}
             </p>
             <button
@@ -968,6 +1126,24 @@ const chapterStats = computed(() => {
         </div>
       </template>
       <template v-if="bank && (page === 0 || (page === 2 && !session))">
+        <section v-if="page === 0">
+          <h3>今日学习</h3>
+          <p>
+            新题 {{ memory.today.fresh }}　复习 {{ memory.today.review }}　巩固
+            {{ memory.today.repeat }}　连续学习 {{ memory.streak }} 天
+          </p>
+          <div class="row">
+            <button
+              v-for="(title, key) in ratings"
+              :class="key"
+              @click="start(title)"
+            >
+              {{ title }}　{{ memory.counts[key] }}</button
+            ><button v-if="memory.stubborn" @click="start('顽固题')">
+              顽固题 {{ memory.stubborn }}
+            </button>
+          </div>
+        </section>
         <section v-if="tasks.length">
           <h3>其他未完成练习</h3>
           <button v-for="t in tasks" @click="resume(t)">
@@ -985,7 +1161,7 @@ const chapterStats = computed(() => {
               <option v-for="(k, i) in kinds" :value="i">
                 {{ k }}
               </option></select
-            ><input v-model="query" placeholder="搜索题号、内容、标签" />
+            ><input v-model="query" placeholder="搜索题号、内容" />
           </div>
           <p>匹配 {{ filtered.length }} 道题</p>
           <div class="row">
@@ -1009,13 +1185,15 @@ const chapterStats = computed(() => {
         </section>
         <section v-if="page === 2">
           <h3>浏览题目</h3>
-          <button
-            class="list"
+          <div
+            class="browse-item"
             v-for="x in filtered.slice(offset, offset + 30)"
-            @click="start('单题练习', x)"
           >
-            {{ x.n }}　{{ x.t }}</button
-          ><button :disabled="!offset" @click="offset -= 30">上一页</button
+            <button class="list" @click="start('单题练习', x)">
+              {{ x.n }}　{{ x.t }}</button
+            ><button v-if="state(x).count" @click="showHistory(x)">记录</button>
+          </div>
+          <button :disabled="!offset" @click="offset -= 30">上一页</button
           ><button
             :disabled="offset + 30 >= filtered.length"
             @click="offset += 30"
@@ -1063,66 +1241,128 @@ const chapterStats = computed(() => {
             </button>
           </div>
           <progress :value="session.i + 1" :max="session.ids.length"></progress>
-          <p>{{ q.c }}　{{ kinds[q.k] }}　{{ q.d }}　{{ q.tags }}</p>
-          <h2 class="stem">{{ q.t }}</h2>
-          <button
-            v-if="q.k < 3"
-            class="option"
-            v-for="(opt, i) in q.o"
-            :class="{
-              selected: pick.includes(ABC[i]),
-              good: shown && !exam && q.a.includes(ABC[i]),
-              bad:
-                shown &&
-                !exam &&
-                pick.includes(ABC[i]) &&
-                !q.a.includes(ABC[i]),
-            }"
-            @click="choose(ABC[i])"
-          >
-            <b>{{ ABC[i] }}</b
-            >{{ opt }}
-          </button>
-          <textarea
-            v-else
-            rows="4"
-            :disabled="shown"
-            v-model="pick"
-            @change="persist"
-            placeholder="输入答案，多空用分号分隔"
-          ></textarea>
-          <aside v-if="(shown && !exam) || (q.k === 4 && pick)">
-            <b v-if="result !== null"
-              >{{ result ? "回答正确" : "回答错误" }}　</b
-            >参考答案　{{ answer }}
-            <p>{{ q.x }}</p>
-          </aside>
-          <div class="spread">
-            <button @click="finish">{{ exam ? "交卷" : "结束练习" }}</button>
-            <div v-if="!shown && q.k === 4" class="row">
-              <button :disabled="!pick" @click="submit(false)">未掌握</button
-              ><button class="solid" :disabled="!pick" @click="submit(true)">
-                已掌握
+          <p>{{ q.c }}　{{ kinds[q.k] }}</p>
+          <div v-if="exam && q.k === 4">
+            <h2 class="stem">{{ q.t }}</h2>
+            <p>请先回忆答案，交卷后逐题查看参考答案并自评。</p>
+            <div class="spread">
+              <button @click="endExam">提前交卷</button
+              ><button class="solid" @click="examRecall">
+                {{
+                  session.i + 1 === session.ids.length
+                    ? "交卷并自评"
+                    : "已回忆，下一题"
+                }}
               </button>
             </div>
-            <button
-              class="solid"
-              v-else-if="!shown"
-              :disabled="!pick"
-              @click="submit()"
-            >
-              提交答案</button
-            ><button class="solid" v-else @click="next">
-              {{ session.i + 1 === session.ids.length ? "完成练习" : "下一题"
-              }}<ArrowRight />
-            </button>
           </div>
+          <Recall
+            v-else-if="q.k === 4"
+            :key="session.id + '-' + session.i"
+            :q="q"
+            :state="state(q)"
+            :mode="session.grading ? '考后自评' : session.mode"
+            :saving="saving"
+            :remaining="session.ids.length - session.i - 1"
+            @next="next"
+            @rate="submit"
+            @finish="finish"
+          />
+          <template v-else>
+            <h2 class="stem">{{ q.t }}</h2>
+            <button
+              v-if="q.k < 3"
+              class="option"
+              v-for="(opt, i) in q.o"
+              :class="{
+                selected: pick.includes(ABC[i]),
+                good: shown && !exam && q.a.includes(ABC[i]),
+                bad:
+                  shown &&
+                  !exam &&
+                  pick.includes(ABC[i]) &&
+                  !q.a.includes(ABC[i]),
+              }"
+              @click="choose(ABC[i])"
+            >
+              <b>{{ ABC[i] }}</b>{{ opt }}
+            </button>
+            <textarea
+              v-else
+              rows="4"
+              :disabled="shown"
+              v-model="pick"
+              @change="persist"
+              placeholder="输入答案，多空用分号分隔"
+            ></textarea>
+            <aside v-if="shown && !exam">
+              <b v-if="result !== null"
+                >{{ result ? "回答正确" : "回答错误" }}　</b
+              >参考答案　{{ answer }}
+              <p>{{ q.x }}</p>
+            </aside>
+            <div class="spread">
+              <button @click="endExam">{{ exam ? "交卷" : "结束练习" }}</button>
+              <button
+                class="solid"
+                v-if="!shown"
+                :disabled="!pick"
+                @click="submit()"
+              >
+                提交答案</button
+              ><button class="solid" v-else @click="next">
+                {{ session.i + 1 === session.ids.length ? "完成练习" : "下一题"
+                }}<ArrowRight />
+              </button></div
+          ></template>
         </section>
       </template>
+      <section v-if="details" id="study-log">
+        <button @click="details = null">关闭记录</button>
+        <h3>{{ details.x.t }}</h3>
+        <p>
+          已学习 {{ state(details.x).count }} 次　会
+          {{ state(details.x).known || 0 }}　不会
+          {{ state(details.x).forgotten || 0 }}　模糊
+          {{ state(details.x).fuzzy || 0 }}
+        </p>
+        <p>
+          下次复习
+          {{ new Date(state(details.x).due).toISOString().slice(0, 10) }} · 最近
+          100 条记录
+        </p>
+        <p v-for="e in details.rows">
+          {{ new Date(e.time).toLocaleString() }}　{{ ratings[e.rating] }}
+        </p>
+      </section>
       <template v-if="page === 3 && bank">
         <section>
+          <h3>记忆分布　·　简答题掌握率 {{ memory.mastery }}</h3>
+          <div class="distribution">
+            <div v-for="(n, i) in memory.levels">
+              <span>{{
+                ["未学习", "不会", "模糊", "初步掌握", "熟悉", "熟练"][i]
+              }}</span
+              ><progress :value="n" :max="total || 1"></progress>{{ n }}
+            </div>
+          </div>
+          <h3>未来七天复习</h3>
+          <div class="distribution">
+            <div v-for="(n, i) in memory.future">
+              <span>{{ i ? i + " 天后" : "今天" }}</span
+              ><progress
+                :value="n"
+                :max="Math.max(1, ...memory.future)"
+              ></progress
+              >{{ n }}
+            </div>
+          </div>
+        </section>
+
+        <section>
           <h3>
-            累计 {{ bank.attempts }} 次作答　·　正确率 {{ metrics.accuracy }}
+            累计 {{ bank.attempts }} 次作答　·　客观题正确率
+            {{ metrics.accuracy }}
           </h3>
           <div v-for="[c, v] in chapterStats">
             <p>
@@ -1137,18 +1377,68 @@ const chapterStats = computed(() => {
           <h3>练习记录</h3>
           <p v-for="s in scores">
             {{ new Date(s.time).toLocaleString() }}　{{ s.mode }}　答对
-            {{ s.hits }} / {{ s.total }}　未答 {{ s.total - s.count }}
+            {{ s.hits }} / {{ s.total - (s.subjective || 0) }}　自评
+            {{ s.subjective || 0 }}　未答 {{ s.total - s.count }}
           </p>
           <h3>最近作答</h3>
           <p v-for="e in history.slice(-50).reverse()">
-            {{ e.ok ? "✓" : "×" }}　{{ lookup.get(e.q)?.t || "历史题目" }}　{{
-              e.pick
-            }}
+            <button
+              v-if="lookup.has(e.q)"
+              @click="showHistory(lookup.get(e.q))"
+            >
+              学习记录
+            </button>
+            {{ e.subjective ? "自评" : e.ok ? "✓" : "×" }}　{{
+              lookup.get(e.q)?.t || "历史题目"
+            }}　{{ e.pick }}
           </p>
           <button class="bad" @click="reset('reset')">重置本题库进度</button>
         </section>
       </template>
       <template v-if="page === 4">
+        <section>
+          <h3>外观设置</h3>
+          <div class="row">
+            <button
+              v-for="t in themes"
+              :class="{ selected: prefs.themeMode === t.id }"
+              @click="chooseTheme(t.id, $event)"
+            >
+              <component :is="t.icon" />{{ t.label
+              }}{{ t.id === "system" ? "" : "模式" }}
+            </button>
+          </div>
+          <p>当前为{{ dark ? "夜间" : "白天" }}模式</p>
+          <label
+            ><input type="checkbox" v-model="prefs.themeAnimation" />
+            主题切换动画</label
+          >
+        </section>
+        <section>
+          <h3>关于 Praxis</h3>
+          <p>
+            当前版本 {{ version }}　{{
+              latest && latest !== version ? "线上版本 " + latest : ""
+            }}
+          </p>
+          <p>
+            {{
+              available
+                ? "新版本已准备就绪"
+                : checking
+                  ? "正在检查更新…"
+                  : status
+            }}　{{ checked ? "上次检查 " + checked : "" }}
+          </p>
+          <button class="solid" :disabled="checking" @click="checkUpdate(true)">
+            检查更新</button
+          ><button
+            v-if="available"
+            @click="safeUpdate ? show() : message('请先结束考试或等待保存完成')"
+          >
+            查看更新
+          </button>
+        </section>
         <section>
           <h3>云端同步　·　{{ syncStatus }}</h3>
           <p>

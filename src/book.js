@@ -1,7 +1,6 @@
 import Zip from "./zip.js";
 export const kinds = ["单选题", "多选题", "判断题", "填空题", "简答题"],
-  ABC = "ABCDEFGH",
-  levels = ["简单", "中等", "困难"];
+  ABC = "ABCDEFGH";
 const cols = [
   "题号",
   "章节",
@@ -10,10 +9,6 @@ const cols = [
   ...[...ABC].map((x) => "选项" + x),
   "答案",
   "解析",
-  "难度",
-  "标签",
-  "题目ID",
-  "错误原因",
 ];
 export const fields = [
   "题库名称",
@@ -196,11 +191,11 @@ export async function workbook(meta = [], rows = []) {
     1,
     [25, 92],
     [
-      ["Praxis   /   01", "题库制作指南     ·     模板 v1"],
+      ["Praxis   /   01", "题库制作指南     ·     模板 v2"],
       ["01   填写信息", "切换到「题库信息」，在 B2 填写名称，其他信息可选。"],
       [
         "02   录入题目",
-        "在「题目数据」从第 2 行开始，每行一题。绿色表头必填，选择题至少填 A、B。",
+        "在「题目数据」从第 2 行开始，每行一题。绿色表头必填，选择题从 A 开始连续填 2～8 项，解析可留空。",
       ],
       [
         "03   上传",
@@ -219,11 +214,11 @@ export async function workbook(meta = [], rows = []) {
       ["简答题", "填写完整参考答案，作答后对照答案自评。"],
       [
         "更新题库",
-        "从网页导出后修改。移动题目时请移动整行，保留隐藏 ID。章节留空归入默认章节。",
+        "从网页导出后修改。移动题目时请移动整行。章节留空归入默认章节。",
       ],
       [
         "常见错误",
-        "检查答案是否对应有效选项，题号是否重复。难度可下拉选择，标签用逗号隔开。",
+        "检查答案是否对应有效选项，题号是否重复。单选题可只填 A、B、C 三项。",
       ],
     ],
   );
@@ -232,21 +227,21 @@ export async function workbook(meta = [], rows = []) {
     [25, 75],
     [
       ["项目", "填写内容"],
-      ...fields.map((v, i) => [v, i === 8 ? "1" : meta[i] || ""]),
+      ...fields.map((v, i) => [v, i === 8 ? "2" : meta[i] || ""]),
     ],
   );
   sheet(
     3,
-    [12, 20, 15, 54, ...Array(8).fill(22), 28, 45, 14, 20, 40, 38],
-    [cols, ...rows],
-    '<autoFilter ref="A1:R' +
+    [12, 20, 15, 54, ...Array(8).fill(22), 28, 45],
+    [cols, ...rows.map((r) => r.slice(0, 14))],
+    '<autoFilter ref="A1:N' +
       Math.max(2, rows.length + 1) +
-      '"/><dataValidations count="2">' +
-      [kinds, levels]
+      '"/><dataValidations count="1">' +
+      [kinds]
         .map(
           (a, i) =>
             '<dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="' +
-            (i ? "O2:O1048576" : "C2:C1048576") +
+            "C2:C1048576" +
             '"><formula1>"' +
             a.join(",") +
             '"</formula1></dataValidation>',

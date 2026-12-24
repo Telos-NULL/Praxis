@@ -74,13 +74,11 @@ async function sync() {
 try {
   const a = (p = await open(1180));
   if (process.env.SHOT) await p.screenshot({ path: "test-results/home.png" });
-  await p
-    .locator("input[type=file]")
-    .setInputFiles({
-      name: "test.xlsx",
-      mimeType: "application/octet-stream",
-      buffer: Buffer.from(await workbook(["综合测试"], rows)),
-    });
+  await p.locator("input[type=file]").setInputFiles({
+    name: "test.xlsx",
+    mimeType: "application/octet-stream",
+    buffer: Buffer.from(await workbook(["综合测试"], rows)),
+  });
   await click("确认导入");
   await click("顺序练习");
   await p.locator(".option").nth(1).click();
@@ -117,7 +115,17 @@ try {
   await p.getByText("已恢复备份").waitFor();
   await click("统计");
   await p.getByText(/累计 2 次作答/).waitFor();
-  console.log("browser sync and backup ok");
+  p = a;
+  await click("首页");
+  await click("智能记忆");
+  await p.locator(".option").first().click();
+  await click("下一题");
+  await sync();
+  p = b;
+  await sync();
+  await p.getByText(/智能记忆.*已答 1 \/ 6/).click();
+  await p.getByText(/2 \/ 6/).waitFor();
+  console.log("browser sync, cross-device queue and backup ok");
 } catch (e) {
   console.log((await p.locator("body").innerText()).slice(-450));
   throw e;

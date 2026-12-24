@@ -1,11 +1,19 @@
+import { remember } from "./memory.js";
 import { openDB } from "idb";
 export const uid = () => crypto.randomUUID();
-export const database = openDB("praxis-v1", 2, {
+export const database = openDB("praxis-v2", 2, {
   upgrade(db, old, version, tx) {
     if (!old)
       for (const n of ["events", "queue", "parts", "settings", "blocks"])
         db.createObjectStore(n);
     tx.objectStore("events").createIndex("ordered", ["time", "id"]);
+    tx.objectStore("events").createIndex("history", [
+      "b",
+      "q",
+      "epoch",
+      "time",
+      "id",
+    ]);
   },
 });
 export async function insert(events, pending = true) {
@@ -64,6 +72,8 @@ export function project(events, map = new Map()) {
       s = {
         b: e.b,
         attempts: 0,
+        objective: 0,
+        activity: {},
         right: 0,
         days: {},
         tasks: new Map(),
@@ -99,7 +109,8 @@ export function project(events, map = new Map()) {
         s.tasks.delete(e.session);
         break;
       case "reset":
-        s.attempts = s.right = 0;
+        s.attempts = s.objective = s.right = 0;
+        s.activity = {};
         s.days = {};
         s.tasks.clear();
         s.epoch = e.id;
@@ -129,24 +140,23 @@ export function apply(s, e) {
   if (e.type === "answer") {
     const task = s.tasks.get(e.session);
     if (task && task.i <= e.position) {
+      if (e.insertAt != null) {
+        (task.inserts ??= []).push([e.insertAt, e.q]);
+        task.total++;
+      }
+      task.subjective = e.selfCount || 0;
       task.i = e.position + 1;
       task.count = e.count;
       task.hits = e.hits;
     }
     s.attempts++;
-    s.right += Number(e.ok);
+    remember(s, v, e);
     const day = new Date(e.time).toDateString();
     s.days[day] = (s.days[day] || 0) + 1;
     s.history.push(e);
     if (s.history.length > 50) s.history.shift();
     v.count++;
-    v.right += Number(e.ok);
     v.last = e.time;
-    v.wrong = !e.ok;
-    v.streak = e.ok ? v.streak + 1 : 0;
-    v.due =
-      e.time +
-      (e.ok ? [0, 1, 3, 7, 15, 30][Math.min(5, v.streak)] * 86400000 : 600000);
     if (e.round === s.round || v.round !== s.round) v.round = e.round;
   }
   s.states.set(e.q, v);

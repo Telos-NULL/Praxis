@@ -1,7 +1,7 @@
 import { client, detect } from "./platform.js";
 import { database, insert, hash } from "../data.js";
-const root = "praxis/manifest.json",
-  path = (h) => "praxis/objects/" + h.slice(0, 2) + "/" + h + ".gz.txt";
+const root = "praxis-v2/manifest.json",
+  path = (h) => "praxis-v2/objects/" + h.slice(0, 2) + "/" + h + ".gz.txt";
 async function pack(rows) {
   const stream = new Blob([JSON.stringify(rows)])
     .stream()
@@ -72,8 +72,8 @@ export async function sync({ url, branch, token, allowPublic }, report) {
     const f = await api.read(root);
     const prev = await db.get("settings", "head");
     if (!f && prev) throw Error("远端索引已消失，暂停写入");
-    const index = f ? JSON.parse(f.text) : { schema: 1, blocks: [] };
-    if (index.schema !== 1 || !Array.isArray(index.blocks))
+    const index = f ? JSON.parse(f.text) : { schema: 2, blocks: [] };
+    if (index.schema !== 2 || !Array.isArray(index.blocks))
       throw Error("不支持的远端索引");
     index.pages ||= [];
     if (

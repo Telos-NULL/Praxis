@@ -9,13 +9,35 @@ async function run({ op, file, qs, meta, rows, config }) {
   if (op === "sync") return sync(config, (step) => postMessage({ step }));
   const db = await database;
   if (op === "project") return readProjection(db);
+  if (op === "history") {
+    const tx = db.transaction("events"),
+      idx = tx.store.index("history"),
+      list = [],
+      key = [config.b, config.q, config.epoch];
+    let cursor = await idx.openCursor(
+      IDBKeyRange.bound(key, [...key, []]),
+      "prev",
+    );
+    while (cursor && list.length < 100) {
+      const e = cursor.value;
+      if (
+        e.type === "answer" &&
+        e.b === config.b &&
+        e.q === config.q &&
+        e.epoch === config.epoch
+      )
+        list.push(e);
+      cursor = await cursor.continue();
+    }
+    return list;
+  }
   if (op === "backup") {
     const events = await db.getAll("events"),
       parts = {};
     for (const h of new Set(events.flatMap((e) => e.parts || [])))
       parts[h] = await db.get("parts", h);
     return await new Response(
-      new Blob([JSON.stringify({ format: "praxis/1", events, parts })])
+      new Blob([JSON.stringify({ format: "praxis/2", events, parts })])
         .stream()
         .pipeThrough(new CompressionStream("gzip")),
     ).blob();
@@ -26,7 +48,7 @@ async function run({ op, file, qs, meta, rows, config }) {
         file.stream().pipeThrough(new DecompressionStream("gzip")),
       ).text(),
     );
-    if (data.format !== "praxis/1") throw Error("备份格式错误");
+    if (data.format !== "praxis/2") throw Error("备份格式错误");
     for (const h of new Set(data.events.flatMap((e) => e.parts || []))) {
       if ((await hash(JSON.stringify(data.parts[h]))) !== h)
         throw Error("备份不完整");

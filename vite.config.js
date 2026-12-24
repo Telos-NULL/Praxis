@@ -22,8 +22,21 @@ export default defineConfig({
     : "/",
   plugins: [
     vue(),
+    {
+      name: "version",
+      generateBundle() {
+        this.emitFile({
+          type: "asset",
+          fileName: "version.json",
+          source: JSON.stringify({
+            version: revision(),
+            buildTime: new Date().toISOString(),
+          }),
+        });
+      },
+    },
     VitePWA({
-      injectRegister: "auto",
+      injectRegister: false,
       manifest: {
         name: "Praxis",
         lang: "zh-CN",
