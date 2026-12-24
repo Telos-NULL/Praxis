@@ -1,7 +1,7 @@
 import { remember } from "./memory.js";
 import { openDB } from "idb";
 export const uid = () => crypto.randomUUID();
-export const database = openDB("praxis-v2", 2, {
+export const database = openDB("praxis-v3", 2, {
   upgrade(db, old, version, tx) {
     if (!old)
       for (const n of ["events", "queue", "parts", "settings", "blocks"])

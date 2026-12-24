@@ -784,3 +784,157 @@ button.fuzzy {
     animation: none !important;
   }
 }
+.sync-guide {
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  margin: 18px 0;
+  overflow: hidden;
+}
+.guide-head {
+  width: 100%;
+  justify-content: flex-start;
+  background: var(--soft);
+  color: var(--green);
+  border-radius: 0;
+}
+.guide-head span {
+  margin-left: auto;
+  font-size: 13px;
+}
+.guide-head svg:last-child {
+  transition: transform 0.23s;
+}
+.guide-head[aria-expanded="true"] svg:last-child {
+  transform: rotate(180deg);
+}
+.guide-expand {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 0.24s ease,
+    opacity 0.24s;
+}
+.guide-expand.expanded {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.guide-expand > div {
+  overflow: hidden;
+  overflow: clip;
+  min-height: 0;
+  min-width: 0;
+}
+.guide-body {
+  padding: 18px 24px;
+  overflow-wrap: anywhere;
+}
+.guide-switch {
+  display: flex;
+  gap: 6px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.guide-switch button {
+  flex: 1;
+  transition: background 0.2s;
+}
+.guide-body ol {
+  padding: 0;
+  list-style: none;
+  counter-reset: guide;
+  margin: 24px 0;
+}
+.guide-body li {
+  counter-increment: guide;
+  position: relative;
+  padding: 0 0 20px 42px;
+}
+.guide-body li:before {
+  content: counter(guide);
+  position: absolute;
+  left: 0;
+  top: 0;
+  background: var(--soft);
+  color: var(--green);
+  border-radius: 50%;
+  width: 29px;
+  height: 29px;
+  text-align: center;
+  font-weight: bold;
+  line-height: 29px;
+}
+.guide-body li:not(:last-child):after {
+  content: "";
+  position: absolute;
+  left: 14px;
+  top: 34px;
+  bottom: 6px;
+  border-left: 1px solid var(--line);
+}
+.guide-body p,
+.board-settings p {
+  margin: 7px 0 10px;
+}
+.guide-body a,
+.board-settings a {
+  color: var(--green);
+  padding: 4px 14px 4px 0;
+  font-size: 14px;
+}
+.guide-body a svg {
+  width: 15px;
+}
+.guide-body details {
+  border-top: 1px solid var(--line);
+  padding: 12px 0;
+}
+.guide-body summary {
+  cursor: pointer;
+}
+.guide-body details[open] p {
+  animation: enter 0.2s ease-out;
+}
+.guide-end {
+  width: 100%;
+  background: var(--soft);
+  color: var(--green);
+}
+.board-settings {
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+  margin-top: 20px;
+}
+.board-settings .row {
+  display: flex;
+  margin: 12px 0;
+}
+@media (max-width: 540px) {
+  .guide-body {
+    padding: 14px;
+  }
+  .guide-head,
+  .guide-switch button {
+    font-size: 14px;
+    padding: 10px 6px;
+    gap: 4px;
+  }
+  .guide-head span {
+    font-size: 12px;
+  }
+  .guide-body li {
+    padding-left: 34px;
+  }
+  .guide-body code {
+    word-break: break-all;
+  }
+}
+@media (max-width: 370px) {
+  .guide-head span {
+    display: none;
+  }
+  .guide-head svg:last-child {
+    margin-left: auto;
+  }
+}

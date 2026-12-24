@@ -37,7 +37,7 @@ async function run({ op, file, qs, meta, rows, config }) {
     for (const h of new Set(events.flatMap((e) => e.parts || [])))
       parts[h] = await db.get("parts", h);
     return await new Response(
-      new Blob([JSON.stringify({ format: "praxis/2", events, parts })])
+      new Blob([JSON.stringify({ format: "praxis/3", events, parts })])
         .stream()
         .pipeThrough(new CompressionStream("gzip")),
     ).blob();
@@ -48,7 +48,7 @@ async function run({ op, file, qs, meta, rows, config }) {
         file.stream().pipeThrough(new DecompressionStream("gzip")),
       ).text(),
     );
-    if (data.format !== "praxis/2") throw Error("备份格式错误");
+    if (data.format !== "praxis/3") throw Error("备份格式错误");
     for (const h of new Set(data.events.flatMap((e) => e.parts || []))) {
       if ((await hash(JSON.stringify(data.parts[h]))) !== h)
         throw Error("备份不完整");

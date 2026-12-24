@@ -6,6 +6,8 @@ import assert from "node:assert/strict";
 const server = await preview({ preview: { host: "127.0.0.1", port: 23519 } });
 const browser = await chromium.launch({ channel: "msedge" });
 const files = new Map();
+let boardError = false,
+  isPublic = false;
 let seq = 0,
   p,
   conflict = true;
@@ -18,7 +20,7 @@ async function open(width) {
     const req = r.request(),
       key = new URL(req.url()).pathname.split("/contents/")[1];
     let status = 200,
-      json = { id: 12, private: true, default_branch: "main" };
+      json = { id: 12, private: !isPublic, default_branch: "main" };
     if (key) {
       const old = files.get(key);
       if (req.method() === "GET") {
@@ -26,7 +28,8 @@ async function open(width) {
         else status = 404;
       } else {
         const b = req.postDataJSON();
-        if (key.endsWith("manifest.json") && conflict) {
+        if (key === "README.md" && boardError) status = 403;
+        else if (key.endsWith("manifest.json") && conflict) {
           conflict = false;
           status = 409;
         } else if (b.sha !== old?.sha) status = 409;
@@ -45,6 +48,11 @@ async function open(width) {
   a.on("console", (m) => {
     if (m.type() === "error") console.log(m.text().slice(0, 100));
   });
+  await a.addInitScript(() =>
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: async (value) => (window.copied = value) },
+    }),
+  );
   await a.goto(server.resolvedUrls.local[0]);
   await a.waitForSelector("h1");
   return a;
@@ -52,6 +60,25 @@ async function open(width) {
 const click = (t) => p.getByText(t, { exact: true }).first().click();
 async function sync() {
   await click("我的");
+  await p.locator(".guide-head").click();
+  await p.locator(".guide-expand").evaluate(async (el) => {
+    await Promise.all(el.getAnimations().map((a) => a.finished));
+  });
+  await p.locator(".guide-switch button").last().click();
+  await p.getByText("创建细粒度令牌", { exact: true }).first().waitFor();
+  await p.locator(".guide-body summary").first().click();
+  await p.locator(".guide-body li button").click();
+  assert.equal(await p.evaluate(() => window.copied), "Praxis-Data");
+  if (process.env.SHOT) {
+    await p
+      .locator(".guide-head")
+      .evaluate((el) => el.scrollIntoView({ block: "start" }));
+    await p.screenshot({
+      path: "test-results/guide-" + p.viewportSize().width + ".png",
+    });
+  }
+  assert.ok(await p.evaluate(() => document.body.scrollWidth <= innerWidth));
+  await p.locator(".guide-head").click();
   await p
     .locator(".form input")
     .nth(0)
@@ -89,6 +116,26 @@ try {
   await click("结束练习");
   await p.getByText(/累计 1 次作答/).waitFor();
   await sync();
+  const readme = () =>
+    Buffer.from(files.get("README.md").content, "base64").toString();
+  assert.match(readme(), /综合测试/);
+  assert.ok(!readme().includes("一加一"));
+  const count = seq;
+  await sync();
+  assert.equal(seq, count);
+  files.set("README.md", {
+    content: Buffer.from("我的说明").toString("base64"),
+    sha: "edited",
+    type: "file",
+  });
+  boardError = true;
+  await sync();
+  assert.equal(readme(), "我的说明");
+  await click("我的");
+  await p.getByText(/看板待重试/).waitFor();
+  boardError = false;
+  await sync();
+  assert.ok(readme().startsWith("我的说明"));
   console.log("uploaded", files.size);
   const b = (p = await open(390));
   await sync();
@@ -104,6 +151,15 @@ try {
   await click("统计");
   await p.getByText(/累计 2 次作答/).waitFor();
   assert.equal(conflict, false);
+  const before = seq;
+  files.delete("README.md");
+  isPublic = true;
+  p.once("dialog", (d) => d.accept());
+  await sync();
+  assert.equal(seq, before);
+  assert.ok(!files.has("README.md"));
+  isPublic = false;
+  await sync();
   await click("我的");
   const download = p.waitForEvent("download");
   await click("导出完整备份");

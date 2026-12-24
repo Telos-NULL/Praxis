@@ -53,7 +53,7 @@ export function client(platform, input, token, branch = "", task = {}) {
     method = "GET",
     body,
     raw = false,
-    file = "praxis-v2/manifest.json",
+    file = "praxis-v3/manifest.json",
   ) {
     task.signal?.throwIfAborted();
     const writing = method !== "GET";
@@ -68,7 +68,7 @@ export function client(platform, input, token, branch = "", task = {}) {
             : suffix.startsWith("/contents?")
               ? "核对仓库根目录"
               : "读取 " + file;
-    if (!writing && file.startsWith("praxis-v2/")) await policy.pace();
+    if (!writing && file.startsWith("praxis-v3/")) await policy.pace();
     task.signal?.throwIfAborted();
     const started = Date.now();
     try {
@@ -149,7 +149,7 @@ export function client(platform, input, token, branch = "", task = {}) {
   }
   function emptyRepository() {
     return Error(
-      "仓库还没有分支。请在仓库首页创建 README.md 并提交一次，再点击「测试连接」。",
+      "仓库还没有分支。请在仓库首页创建 README.md 并提交一次，再点击「立即同步」。",
     );
   }
   async function listBranches() {
@@ -232,7 +232,7 @@ export function client(platform, input, token, branch = "", task = {}) {
       throw e;
     }
     if (Array.isArray(f)) {
-      if (file.startsWith("praxis-v2/") && !f.length) return null;
+      if (file.startsWith("praxis-v3/") && !f.length) return null;
       if (f.length || !gitee)
         throw Error(file + " 返回目录列表，请检查同名目录");
       if (ref !== branch) throw Error("所选历史版本中没有进度文件");

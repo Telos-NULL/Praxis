@@ -25,7 +25,7 @@ try {
   console.log("offline page + template", p.url());
   await p.evaluate(async () => {
     const d = await new Promise((resolve) => {
-      const r = indexedDB.open("praxis-v2");
+      const r = indexedDB.open("praxis-v3");
       r.onsuccess = () => resolve(r.result);
     });
     const t = d.transaction(["events", "parts"], "readwrite"),

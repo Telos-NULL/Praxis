@@ -12,12 +12,12 @@
     "vite-plugin-pwa": "^2.0.0"
   },
   "name": "praxis",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "test": "node --test tests/core.test.js",
+    "test": "node --test tests/core.test.js tests/board.test.js",
     "browser": "node tests/browser.js",
     "preview": "vite preview --host 127.0.0.1",
     "offline": "node tests/offline.js",

@@ -1,4 +1,5 @@
 <script setup>
+import SyncGuide from "./SyncGuide.vue";
 import { nextTick, ref, shallowRef, computed, onMounted, watch } from "vue";
 import {
   House,
@@ -59,7 +60,7 @@ const page = ref(0),
   notice = ref(""),
   busy = ref(""),
   catalog = shallowRef([]),
-  current = ref(localStorage.praxisV2Bank || ""),
+  current = ref(localStorage.praxisV3Bank || ""),
   questions = shallowRef([]),
   tick = ref(0),
   preview = shallowRef(),
@@ -84,10 +85,13 @@ const page = ref(0),
   pass = ref(""),
   vault = ref(),
   config = ref({ url: "", branch: "", auto: false }),
+  bound = ref(),
+  boardEnabled = ref(true),
+  boardTime = ref(),
   stats = ref(),
   pendingRefresh = ref(false);
 const db = database,
-  channel = new BroadcastChannel("praxis-v2-updates");
+  channel = new BroadcastChannel("praxis-v3-updates");
 
 const bank = computed(() => catalog.value.find((s) => s.b === current.value)),
   active = computed(() =>
@@ -239,7 +243,7 @@ async function reload(id = current.value) {
   pendingRefresh.value = false;
 }
 async function select(s) {
-  current.value = localStorage.praxisV2Bank = s?.b || "";
+  current.value = localStorage.praxisV3Bank = s?.b || "";
   questions.value = s ? await loadParts(s.bank.parts) : [];
   plan.value = { ...s?.plan };
   query.value = chapter.value = kind.value = "";
@@ -754,13 +758,23 @@ async function saveConfig() {
   }
   await d.put("settings", JSON.parse(JSON.stringify(config.value)), "config");
 }
-async function sync(manual = true) {
+async function setBoard(e) {
+  boardEnabled.value = e.target.checked;
+  await (await db).put("settings", boardEnabled.value, "board-enabled");
+}
+async function sync(manual = true, force = false) {
   if (syncing.value || (!manual && (!token.value || !config.value.auto)))
     return;
   syncing.value = "检查云端";
   try {
     if (manual) await saveConfig();
-    const configCopy = { ...config.value, token: token.value };
+    const configCopy = {
+      ...config.value,
+      token: token.value,
+      board: boardEnabled.value,
+      manual,
+      force,
+    };
     const run = async () => {
       try {
         return await job(
@@ -773,12 +787,26 @@ async function sync(manual = true) {
           manual &&
           e.message.startsWith("公共仓库") &&
           confirm(e.message + "。确认本次同步？")
-        )
-          return job("sync", { config: { ...configCopy, allowPublic: true } });
+        ) {
+          const publicBoard =
+            force &&
+            confirm(
+              "还要公开 README 学习看板吗？将展示题库名、章节名、学习进度和考试统计。取消则仅同步数据。",
+            );
+          return job("sync", {
+            config: { ...configCopy, allowPublic: true, publicBoard },
+          });
+        }
         throw e;
       }
     };
-    stats.value = await navigator.locks.request("praxis-v2-sync", run);
+    stats.value = await navigator.locks.request("praxis-v3-sync", run);
+    bound.value = {
+      repo: stats.value.repo,
+      branch: stats.value.branch,
+      public: stats.value.public,
+    };
+    boardTime.value = stats.value.boardTime;
     syncStatus.value = "已同步 " + new Date().toLocaleTimeString();
     pending.value = await (await db).count("queue");
     if (!stats.value.pulled) return;
@@ -802,6 +830,9 @@ channel.onmessage = () => {
 };
 onMounted(async () => {
   const d = await db;
+  bound.value = await d.get("settings", "bound");
+  boardEnabled.value = (await d.get("settings", "board-enabled")) ?? true;
+  boardTime.value = (await d.get("settings", "board-cache"))?.time;
   config.value = (await d.get("settings", "config")) || config.value;
   vault.value = await d.get("settings", "vault");
   await reload();
@@ -1342,15 +1373,13 @@ const chapterStats = computed(() => {
             <div v-for="(n, i) in memory.levels">
               <span>{{
                 ["未学习", "不会", "模糊", "初步掌握", "熟悉", "熟练"][i]
-              }}</span
-              ><progress :value="n" :max="total || 1"></progress>{{ n }}
+              }}</span><progress :value="n" :max="total || 1"></progress>{{ n }}
             </div>
           </div>
           <h3>未来七天复习</h3>
           <div class="distribution">
             <div v-for="(n, i) in memory.future">
-              <span>{{ i ? i + " 天后" : "今天" }}</span
-              ><progress
+              <span>{{ i ? i + " 天后" : "今天" }}</span><progress
                 :value="n"
                 :max="Math.max(1, ...memory.future)"
               ></progress
@@ -1445,6 +1474,7 @@ const chapterStats = computed(() => {
             使用已初始化的 Gitee 或 GitHub
             私有仓库。首次同步会绑定本地空间。公共仓库会公开题目、答案和学习记录。
           </p>
+          <SyncGuide :url="config.url" />
           <div class="form">
             <input
               v-model.trim="config.url"
@@ -1484,6 +1514,49 @@ const chapterStats = computed(() => {
             请求 {{ stats.requests }} 次 · 上传 {{ stats.sent }} B · 下载
             {{ stats.received }} B
           </p>
+          <div class="board-settings">
+            <h3>个人仓库学习看板</h3>
+            <label
+              ><input
+                type="checkbox"
+                :checked="boardEnabled && !bound?.public"
+                :disabled="!!syncing || bound?.public"
+                @change="setBoard"
+              />
+              自动更新私有仓库 README</label
+            >
+            <p>
+              {{
+                bound?.public
+                  ? "公共仓库仅允许手动确认后生成。"
+                  : "展示题库名、章节和学习统计，保留自动区域外的文字。关闭后不会删除已有看板。"
+              }}
+            </p>
+            <small v-if="boardTime"
+              >本机最近写入 {{ new Date(boardTime).toLocaleString() }}　</small
+            >
+            <small role="status">{{ stats?.boardStatus }}</small>
+            <div class="row">
+              <button
+                class="outline"
+                :disabled="!!syncing"
+                @click="sync(true, true)"
+              >
+                立即更新看板
+              </button>
+              <a
+                v-if="bound"
+                :href="bound.repo"
+                target="_blank"
+                rel="noopener noreferrer"
+                >查看个人仓库 ↗</a
+              >
+            </div>
+            <p v-if="bound">
+              绑定分支 {{ bound.branch }} ·
+              看板写入该分支，仓库首页通常展示默认分支。
+            </p>
+          </div>
         </section>
         <section>
           <h3>本地备份</h3>
