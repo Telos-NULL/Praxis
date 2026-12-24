@@ -23,7 +23,7 @@ export const database = openDB(spaceName, 2, {
     ]);
   },
 });
-export async function insert(events, pending = true) {
+export async function insert(events, pending = true, position) {
   const db = await database,
     tx = db.transaction(["events", "queue", "settings"], "readwrite");
   const settings = tx.objectStore("settings"),
@@ -33,6 +33,11 @@ export async function insert(events, pending = true) {
     settings.delete("checkpoint");
   }
   settings.put(uid(), "generation");
+  if (position) settings.put(position, "session/" + events[0].b);
+  if (pending && events.length === 1 && events[0]?.type === "score") {
+    settings.delete("session/" + events[0].b);
+    settings.delete("list/" + events[0].session);
+  }
   for (const e of events) {
     tx.objectStore("events").put(e, e.id);
     if (pending) tx.objectStore("queue").put(e, e.id);
@@ -72,12 +77,16 @@ export function event(b, type, data = {}) {
   return { ...data, id: uid(), b, type, time: Date.now() };
 }
 export const compare = (a, b) => a.time - b.time || a.id.localeCompare(b.id);
-export function project(events, map = new Map()) {
+export function project(events, map = new Map(), aliases = new Map()) {
   for (const e of events.slice().sort(compare)) {
     let s = map.get(e.b);
     if (!s) {
       s = {
         b: e.b,
+        aliases: aliases.get(e.b) || new Map(),
+        slots: new Set(),
+        conflicts: new Set(),
+        finished: new Set(),
         attempts: 0,
         objective: 0,
         activity: {},
@@ -98,6 +107,11 @@ export function project(events, map = new Map()) {
       case "bank":
         s.versions.push(e);
         s.bank = e;
+        if (e.merge !== undefined) s.merge = e.merge;
+        break;
+      case "merge":
+        s.merge = e.value;
+        if (e.version === s.bank?.id) s.bank.aliases = e.aliases;
         break;
       case "remove":
         s.deleted = e.value;
@@ -109,9 +123,14 @@ export function project(events, map = new Map()) {
         s.plan = e.plan;
         break;
       case "task":
-        if (e.epoch === s.epoch)
+        if (e.epoch === s.epoch && !s.finished.has(e.id))
           s.tasks.set(e.id, { ...e, i: 0, count: 0, hits: 0 });
         break;
+      case "grading": {
+        const task = s.tasks.get(e.session);
+        if (task) task.grading = true;
+        break;
+      }
       case "close":
         s.tasks.delete(e.session);
         break;
@@ -120,6 +139,9 @@ export function project(events, map = new Map()) {
         s.activity = {};
         s.days = {};
         s.tasks.clear();
+        s.slots.clear();
+        s.conflicts.clear();
+        s.finished.clear();
         s.epoch = e.id;
         s.round = "";
         s.states.clear();
@@ -131,7 +153,10 @@ export function project(events, map = new Map()) {
         break;
       case "score":
         s.tasks.delete(e.session);
-        if ((e.epoch || "") === s.epoch) s.scores.push(e);
+        if ((e.epoch || "") === s.epoch && !s.finished.has(e.session)) {
+          s.finished.add(e.session);
+          s.scores.push(e);
+        }
         break;
       default:
         apply(s, e);
@@ -141,21 +166,56 @@ export function project(events, map = new Map()) {
 }
 export function apply(s, e) {
   if ((e.epoch || "") !== s.epoch) return;
-  const v = s.states.get(e.q) || { count: 0, right: 0, streak: 0 };
-  if (e.type === "star") v.star = e.value;
+  if (!e.q) return;
+  const id = s.aliases?.get(e.q) || e.q;
+  if (e.type === "defer") {
+    const t = s.tasks.get(e.session);
+    if (t && !t.completed?.has(id)) {
+      (t.deferred ??= new Set()).add(id);
+      t.i = Math.max(t.i, e.position + 1);
+    }
+    return;
+  }
+  const v = s.states.get(id) || { count: 0, right: 0, streak: 0 };
+  if (e.type === "star") {
+    const stars = (v.stars ??= new Set());
+    if (e.value) stars.add(e.q);
+    else if (s.aliases?.size && !s.aliases.has(e.q) && e.group) stars.clear();
+    else stars.delete(e.q);
+    v.star = stars.size > 0;
+  }
   if (e.type === "dismiss") v.wrong = false;
   if (e.type === "answer") {
+    if (e.session && e.position != null) {
+      const slot = JSON.stringify([
+        e.session,
+        e.q,
+        e.ordinal ?? "p" + e.position,
+      ]);
+      if ((s.slots ??= new Set()).has(slot)) {
+        (s.conflicts ??= new Set()).add(e.id);
+        return;
+      }
+      s.slots.add(slot);
+    }
     const task = s.tasks.get(e.session);
-    if (task && task.i <= e.position) {
+    if (task) {
+      task.deferred?.delete(id);
+      const completed = (task.completed ??= new Map());
+      completed.set(id, (completed.get(id) || 0) + 1);
       if (e.insertAt != null) {
-        (task.inserts ??= []).push([e.insertAt, e.q]);
+        (task.inserts ??= []).push([e.insertAt, id]);
         task.total++;
       }
-      task.subjective = e.selfCount || 0;
-      task.i = e.position + 1;
-      task.count = e.count;
-      task.hits = e.hits;
+      task.subjective = (task.subjective || 0) + Number(!!e.subjective);
+      task.i = Math.max(task.i || 0, e.position + 1);
+      task.count = (task.count || 0) + 1;
+      task.hits = (task.hits || 0) + Number(!e.subjective && e.ok);
+      task.lastAnswer = e;
     }
+    if (e.round === s.round && v.round !== s.round && !e.subjective)
+      v.firstRight = e.ok;
+    if (e.round === s.round && v.round !== s.round) v.firstDay = e.day;
     s.attempts++;
     remember(s, v, e);
     const day = new Date(e.time).toDateString();
@@ -166,7 +226,7 @@ export function apply(s, e) {
     v.last = e.time;
     if (e.round === s.round || v.round !== s.round) v.round = e.round;
   }
-  s.states.set(e.q, v);
+  s.states.set(id, v);
 }
 
 export async function readProjection(db) {
@@ -174,7 +234,7 @@ export async function readProjection(db) {
     cfg = tx.objectStore("settings"),
     idx = tx.objectStore("events").index("ordered");
   const gen = await cfg.get("generation");
-  let key = await cfg.get("checkpointKey"),
+  let key = (await cfg.get("projection35")) && (await cfg.get("checkpointKey")),
     map = key ? await cfg.get("checkpoint") : new Map(),
     n = 0;
   while (true) {
@@ -190,9 +250,39 @@ export async function readProjection(db) {
     if (events.length < 4096) break;
   }
   await tx.done;
-  if (n >= 1000) {
+  const aliases = new Map();
+  let replay = false;
+  for (const s of map.values()) {
+    const pairs = s.merge ? s.bank?.aliases || [] : [];
+    const current = new Map(pairs);
+    aliases.set(s.b, current);
+    if (
+      current.size !== s.aliases.size ||
+      pairs.some(([a, b]) => s.aliases.get(a) !== b)
+    )
+      replay = true;
+  }
+  if (replay) {
+    map = new Map();
+    const tx = db.transaction("events"),
+      idx = tx.store.index("ordered");
+    let cursor;
+    while (true) {
+      const batch = await idx.getAll(
+        cursor ? IDBKeyRange.lowerBound(cursor, true) : null,
+        4096,
+      );
+      project(batch, map, aliases);
+      if (batch.length < 4096) break;
+      const last = batch.at(-1);
+      cursor = [last.time, last.id];
+    }
+    await tx.done;
+  }
+  if (n >= 1000 || replay) {
     const save = db.transaction("settings", "readwrite");
     if ((await save.store.get("generation")) === gen) {
+      save.store.put(true, "projection35");
       save.store.put(key, "checkpointKey");
       save.store.put(map, "checkpoint");
     }

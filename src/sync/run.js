@@ -196,7 +196,15 @@ export async function sync(
         if (
           now - cached.checked < 900000 &&
           !queue.some((e) =>
-            ["bank", "archive", "remove", "reset", "score"].includes(e.type),
+            [
+              "bank",
+              "merge",
+              "round",
+              "archive",
+              "remove",
+              "reset",
+              "score",
+            ].includes(e.type),
           )
         ) {
           stats.boardStatus = "等待定时更新";

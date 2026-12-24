@@ -1,5 +1,6 @@
+import { coverage } from "../practice.js";
 import { summary, isDue } from "../memory.js";
-const rate = (n, d) => (d ? ((100 * n) / d).toFixed(1) + "%" : "—");
+const rate = (n, d) => (d ? coverage(n, d).toFixed(1) + "%" : "—");
 const date = (t) => new Date(t).toISOString().slice(0, 16).replace("T", " ");
 const label = (s) =>
   Array.from(String(s).replace(/\s+/g, " "))
@@ -18,6 +19,7 @@ export function mergeReadme(old, body, now) {
   return strip(old) === strip(text) ? old : text;
 }
 export function bankReport(s, qs, day) {
+  if (s.aliases?.size) qs = qs.filter((q) => !s.aliases.has(q.id));
   const chapters = new Map(),
     name = label(s.bank.meta[0]),
     { levels, future } = summary(s, qs, day);
@@ -126,7 +128,7 @@ export function renderBoard(banks, day, storage) {
     "题库进度（前 40 个）",
     ["题库", "已刷 / 总题数", "本轮进度", "客观题正确率"],
     banks.slice(0, 40).map((b) => {
-      const n = Math.round((10 * b.done) / (b.total || 1));
+      const n = Math.floor((10 * b.done) / (b.total || 1));
       return [
         b.name,
         b.done + " / " + b.total,

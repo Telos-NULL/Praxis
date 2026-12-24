@@ -56,7 +56,6 @@ function keydown(e) {
 }
 onMounted(() => {
   window.addEventListener("keydown", keydown);
-  window.scrollTo(0, 0);
 });
 onUnmounted(() => window.removeEventListener("keydown", keydown));
 </script>

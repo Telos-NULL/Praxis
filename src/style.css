@@ -1193,3 +1193,136 @@ html:has(.tool-sheet[open]) {
     font-size: 16px;
   }
 }
+
+:root {
+  -webkit-tap-highlight-color: transparent;
+}
+button,
+summary,
+.brand,
+.trigger,
+.steps section,
+[role="option"],
+.bar a {
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+:focus-visible {
+  outline: 3px solid var(--green);
+  outline-offset: 2px;
+}
+button:focus:not(:focus-visible),
+summary:focus:not(:focus-visible) {
+  outline: none;
+}
+.question-top button {
+  padding: 8px;
+  min-height: 44px;
+}
+.question-top {
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+.question-card {
+  scroll-margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+.question-card .stem {
+  line-height: 1.55;
+  margin: 16px 0;
+}
+.question-info {
+  display: flex;
+  margin-top: 5px;
+}
+.question-info small {
+  flex: 1;
+  min-width: 0;
+}
+.question-card .option {
+  padding: 14px;
+  min-height: 52px;
+  align-items: flex-start;
+  gap: 10px;
+}
+.option-copy {
+  flex: 1;
+  min-width: 0;
+}
+.option .verdict {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  font-size: 14px;
+}
+.option:is(.good, .bad, .missed) b {
+  color: inherit;
+}
+.option.good {
+  color: light-dark(#126436, #9cf4bd);
+  background: light-dark(#dcfce7, #163d32);
+  border-color: light-dark(#21864e, #61bf8f);
+}
+.option.bad {
+  color: light-dark(#a21820, #ffb0ae);
+  background: light-dark(#fee2e2, #502b31);
+  border-color: light-dark(#c92f39, #ed888a);
+}
+.option.missed {
+  background: light-dark(#fef3c7, #50401e);
+  border-color: light-dark(#c07506, #efa740);
+}
+.option.missed,
+.miss-text {
+  color: light-dark(#864300, #ffd574);
+}
+.front strong,
+.stem,
+article,
+aside {
+  -webkit-user-select: text;
+  user-select: text;
+}
+@media (max-width: 820px) {
+  main:has(.question-card) {
+    padding-top: 10px;
+    padding-bottom: calc(100px + env(safe-area-inset-bottom));
+    min-height: calc(100dvh + 60px);
+  }
+  .question-card {
+    margin-top: 0;
+    padding: 14px;
+  }
+  .question-card .stem {
+    font-size: 18px;
+  }
+  .question-top small {
+    font-size: 13px;
+  }
+  .question-card .option {
+    padding: 12px;
+  }
+  .option b {
+    padding-right: 0;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .animated .option {
+    transition:
+      background 0.18s,
+      border-color 0.18s,
+      transform 0.1s;
+  }
+  .animated .option:active,
+  button:active {
+    transform: scale(0.98);
+  }
+  .animated .verdict {
+    animation: enter 0.2s;
+  }
+  .animated progress::-webkit-progress-value {
+    transition: width 0.22s;
+  }
+}

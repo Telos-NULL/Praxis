@@ -150,7 +150,7 @@ try {
         document.querySelector("h1")?.innerText === "继续学习",
     );
     await click("我的");
-    await p.getByText(/当前版本 b333333/).waitFor();
+    await p.getByText(/当前版本 \d+\.\d+\.\d+（b333333）/).waitFor();
     await click("首页");
     await click("继续上次练习");
     await p.getByText(/3 \/ 9/).waitFor();
