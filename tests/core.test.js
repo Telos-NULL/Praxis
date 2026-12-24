@@ -29,3 +29,20 @@ test("报告定位行号", async () => {
   a[0][12] = "H";
   assert.equal((await parse(await workbook(["测试"], a))).errors[0][0], 2);
 });
+
+test("发布模板与 Praxis 导出模板一致", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const Zip = (await import("../src/zip.js")).default;
+  const published = await Zip.loadAsync(
+    await readFile(
+      new URL("../public/Praxis_题库导入模板.xlsx", import.meta.url),
+    ),
+  );
+  const generated = await Zip.loadAsync(await workbook());
+  for (const n of [1, 2, 3]) {
+    const path = "xl/worksheets/sheet" + n + ".xml";
+    const content = await published.file(path).async("string");
+    assert.equal(content, await generated.file(path).async("string"));
+    if (n === 1) assert.match(content, /Praxis/);
+  }
+});

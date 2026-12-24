@@ -71,7 +71,7 @@ const page = ref(0),
   stats = ref(),
   pendingRefresh = ref(false);
 const db = database,
-  channel = new BroadcastChannel("shuatiba-updates");
+  channel = new BroadcastChannel("praxis-updates");
 
 const bank = computed(() => catalog.value.find((s) => s.b === current.value)),
   active = computed(() =>
@@ -366,7 +366,7 @@ function commit() {
 }
 function backup() {
   safe("生成完整备份", async () =>
-    download(await job("backup"), "刷题吧-" + Date.now() + ".json.gz"),
+    download(await job("backup"), "Praxis-" + Date.now() + ".json.gz"),
   );
 }
 function restore(file) {
@@ -628,7 +628,7 @@ async function sync(manual = true) {
         throw e;
       }
     };
-    stats.value = await navigator.locks.request("shuatiba-sync", run);
+    stats.value = await navigator.locks.request("praxis-sync", run);
     syncStatus.value = "已同步 " + new Date().toLocaleTimeString();
     pending.value = await (await db).count("queue");
     if (!stats.value.pulled) return;
@@ -720,7 +720,7 @@ const chapterStats = computed(() => {
     <header>
       <div class="bar">
         <b class="brand" @click="go(0)"
-          ><i><BookOpen /></i>刷题吧</b
+          ><i><BookOpen /></i>Praxis</b
         >
         <nav>
           <button
@@ -793,7 +793,7 @@ const chapterStats = computed(() => {
             </h2>
             <p>下载模板，填入题目和答案，再将文件拖到这里。</p>
             <div class="row">
-              <a class="primary" href="./刷题吧_题库导入模板.xlsx" download
+              <a class="primary" href="./Praxis_题库导入模板.xlsx" download
                 ><FileSpreadsheet />下载 Excel 模板</a
               ><label class="outline"
                 ><Plus />导入题库<input

@@ -1,7 +1,7 @@
 import { client, detect } from "./platform.js";
 import { database, insert, hash } from "../data.js";
-const root = "shuatiba/manifest.json",
-  path = (h) => "shuatiba/objects/" + h.slice(0, 2) + "/" + h + ".gz.txt";
+const root = "praxis/manifest.json",
+  path = (h) => "praxis/objects/" + h.slice(0, 2) + "/" + h + ".gz.txt";
 async function pack(rows) {
   const stream = new Blob([JSON.stringify(rows)])
     .stream()
@@ -59,7 +59,7 @@ export async function sync({ url, branch, token, allowPublic }, report) {
     const text = await pack(rows);
     if (text.length > 730000) throw Error("单个分片过大，请缩短超长题目");
     try {
-      await api.write(path(h), text, undefined, "保存刷题吧数据块");
+      await api.write(path(h), text, undefined, "保存 Praxis 数据块");
     } catch (e) {
       if (![400, 409, 422].includes(e.status)) throw e;
       const existing = await api.read(path(h));
@@ -120,7 +120,7 @@ export async function sync({ url, branch, token, allowPublic }, report) {
           root,
           JSON.stringify(index),
           f?.sha,
-          "同步刷题吧学习记录",
+          "同步 Praxis 学习记录",
         );
       } catch (e) {
         if (attempt < 2 && [400, 409, 422].includes(e.status)) continue;

@@ -1,6 +1,6 @@
 import { openDB } from "idb";
 export const uid = () => crypto.randomUUID();
-export const database = openDB("shuatiba-v1", 2, {
+export const database = openDB("praxis-v1", 2, {
   upgrade(db, old, version, tx) {
     if (!old)
       for (const n of ["events", "queue", "parts", "settings", "blocks"])

@@ -58,7 +58,7 @@ export async function parse(file) {
     info[9]?.[1] !== "1" ||
     rows[0]?.[12] !== "答案"
   )
-    throw Error("请使用刷题吧 v1 模板并保留表头与工作表顺序");
+    throw Error("请使用 Praxis v1 模板并保留表头与工作表顺序");
   const meta = fields.map((_, i) => info[i + 1]?.[1] || "");
   if (!meta[0]) throw Error("请在题库信息 B2 填写名称");
   rows.shift();

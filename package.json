@@ -11,7 +11,7 @@
     "vite": "^8.4.5",
     "vite-plugin-pwa": "^2.0.0"
   },
-  "name": "shuatiba",
+  "name": "praxis",
   "version": "1.0.0",
   "type": "module",
   "scripts": {

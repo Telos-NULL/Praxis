@@ -25,9 +25,9 @@ export default defineConfig({
     VitePWA({
       injectRegister: "auto",
       manifest: {
-        name: "刷题吧",
+        name: "Praxis",
         lang: "zh-CN",
-        short_name: "刷题吧",
+        short_name: "Praxis",
         theme_color: "#113f39",
         icons: [{ src: "icon.svg", sizes: "any", type: "image/svg+xml" }],
       },
