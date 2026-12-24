@@ -2,25 +2,84 @@ import { client, detect } from "./platform.js";
 import { seal, unlock } from "../vault.js";
 import { database, spaceName } from "../data.js";
 export const lock = (fn) => navigator.locks.request(spaceName + "-sync", fn);
-export async function probe(url, branch, token) {
+export async function probe(url, branch, token, discover = false) {
   const platform = detect(url);
   if (!platform) throw Error("请填写 Gitee 或 GitHub 仓库的完整 HTTPS 地址");
   const api = client(platform, url, token, branch);
-  const info = await api.check();
+  const info = await api.check(discover);
   if (platform === "github" && info.repo.toLowerCase() === "telos-null/praxis")
     throw Error("不能绑定 Praxis 网页源码仓库");
-  const index = await api.read("praxis-v3/manifest.json");
-  if (index && JSON.parse(index.text).schema !== 3)
-    throw Error("云端数据格式不匹配");
-  const readme = await api.read("README.md");
+  const target =
+    branch.trim() ||
+    info.branch ||
+    (discover && !info.branches.length ? "main" : "");
+  const create = discover && !info.branches.includes(target);
+  if (create && info.branches.length && !info.branch)
+    return { choices: info.branches };
+  if (
+    create &&
+    (!target ||
+      target.startsWith("-") ||
+      target.endsWith(".") ||
+      target.includes("..") ||
+      target.includes("@{") ||
+      target
+        .split("/")
+        .some((x) => !x || x.startsWith(".") || x.endsWith(".lock")) ||
+      [...target].some((x) => x <= " " || "~^:?*[\\".includes(x)))
+  )
+    throw Error("请输入有效的分支名称");
+  const source = create ? info.branch : "";
+
+  const empty = create && !source;
+  const index = empty ? null : await api.read("praxis-v3/manifest.json");
+  if (index) {
+    const manifest = JSON.parse(index.text);
+    if (manifest.schema !== 3 || !Array.isArray(manifest.blocks))
+      throw Error("云端数据格式不匹配");
+  }
+  const readme = empty ? null : await api.read("README.md");
   return {
     repo: "https://" + platform + ".com/" + info.repo,
-    branch: info.branch,
+    branch: target,
     public: info.visibility === "公共",
-    identity: platform + "/" + info.repositoryId + "/" + info.branch,
+    identity: platform + "/" + info.repositoryId + "/" + target,
     hasData: !!index,
     hasReadme: !!readme,
+    create,
+    source,
+    readmeSha: readme?.sha,
   };
+}
+export async function initializeBinding(info, token) {
+  const verify = async () => {
+    const current = await probe(info.repo, info.branch, token, true);
+    if (
+      current.identity !== info.identity ||
+      current.public !== info.public ||
+      current.readmeSha !== info.readmeSha ||
+      current.source !== info.source ||
+      current.create !== info.create ||
+      current.hasData !== info.hasData
+    )
+      throw Error("仓库状态已变化，请重新确认绑定");
+  };
+  await verify();
+  if (!info.create) return info;
+  const api = client(detect(info.repo), info.repo, token, info.branch);
+  try {
+    await api.initialize(info.source, info.branch);
+  } catch (e) {
+    throw Error("初始化未完成，请重新绑定以检查分支。" + e.message);
+  }
+  const result = await probe(info.repo, info.branch, token);
+  if (
+    result.identity !== info.identity ||
+    result.public !== info.public ||
+    result.readmeSha !== info.readmeSha
+  )
+    throw Error("新分支状态已变化，请重新确认");
+  return result;
 }
 export async function recover(vault, password, identity) {
   const d = await database;

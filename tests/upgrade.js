@@ -145,7 +145,7 @@ try {
     else assert.ok(Math.abs(rect.y + rect.height / 2 - 425) < 2);
     await click("稍后更新");
     await click("我的");
-    await click("检查更新");
+    await click("查看更新");
     await p.locator("dialog button.solid").click();
     await p.waitForFunction(
       () =>
@@ -154,6 +154,7 @@ try {
         document.querySelector("h1")?.innerText === "继续学习",
     );
     await click("我的");
+    await p.locator(".about-panel summary").click();
     await p.getByText(/当前版本 \d+\.\d+\.\d+（b333333）/).waitFor();
     const tabs = p.locator(".theme-tabs button");
     const idle = () =>

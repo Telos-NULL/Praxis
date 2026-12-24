@@ -1,7 +1,8 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 
 export function useUpdates(safe, notify) {
-  const latest = ref(""),
+  const onlineRelease = ref(""),
+    latest = ref(""),
     checked = ref(""),
     status = ref("尚未检查"),
     checking = ref(false),
@@ -69,6 +70,7 @@ export function useUpdates(safe, notify) {
       });
       if (!meta.ok) throw Error();
       const v = await meta.json();
+      onlineRelease.value = v.release || "";
       latest.value = v.version;
       checked.value = new Date().toLocaleTimeString();
       status.value =
@@ -129,6 +131,7 @@ export function useUpdates(safe, notify) {
     version: __REVISION__,
     available,
     latest,
+    onlineRelease,
     status,
     checked,
     show: () => (dismissed.value = false),

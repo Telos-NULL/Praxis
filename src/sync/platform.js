@@ -147,11 +147,6 @@ export function client(platform, input, token, branch = "", task = {}) {
       throw e;
     }
   }
-  function emptyRepository() {
-    return Error(
-      "仓库还没有分支。请在仓库首页创建 README.md 并提交一次，再点击「立即同步」。",
-    );
-  }
   async function listBranches() {
     const seen = new Set();
     for (let page = 1; ; page++) {
@@ -159,7 +154,7 @@ export function client(platform, input, token, branch = "", task = {}) {
       try {
         items = await request("/branches?per_page=100&page=" + page);
       } catch (e) {
-        if (e.status === 409 && page === 1) throw emptyRepository();
+        if (e.status === 409 && page === 1) return [];
         if (e.status === 404)
           e.message = "无法读取分支列表，请检查令牌的仓库内容读取权限";
         throw e;
@@ -171,7 +166,7 @@ export function client(platform, input, token, branch = "", task = {}) {
       if (items.length < 100) break;
       if (seen.size === before) throw Error("分支列表分页异常，请重试");
     }
-    if (!seen.size) throw emptyRepository();
+
     return [...seen];
   }
   async function check(discover = false) {
@@ -210,11 +205,14 @@ export function client(platform, input, token, branch = "", task = {}) {
     const branches = await listBranches();
     const defaultBranch = branches.includes(preferred) ? preferred : "";
     if (discover) {
-      const selected = branches.includes(branch) ? branch : defaultBranch;
+      const selected = branches.includes(branch)
+        ? branch
+        : defaultBranch || (branches.length === 1 ? branches[0] : "");
+      branch = selected;
       return { ...result, branch: selected, branches, defaultBranch };
     }
     if (!branches.includes(branch))
-      throw Error("所选分支不存在或已删除，请重新测试连接并选择分支");
+      throw Error("所选分支不存在或已删除，请检查远端分支后重试");
     return { ...result, branch };
   }
   async function readFile(file, ref) {
@@ -301,7 +299,31 @@ export function client(platform, input, token, branch = "", task = {}) {
     if (!result.content?.sha) throw Error("未收到文件版本号，请重新检查远端");
     return result.content.sha;
   }
+  async function initialize(source, target) {
+    if (!source) {
+      // A new repository needs its first commit before it has any refs.
+      branch = target;
+      await writeFile(
+        "praxis-v3/manifest.json",
+        JSON.stringify({ schema: 3, blocks: [] }),
+        undefined,
+        "初始化 Praxis 学习数据",
+      );
+      return;
+    }
+    if (gitee)
+      await request("/branches", "POST", { refs: source, branch_name: target });
+    else {
+      const base = await request("/branches/" + encodeURIComponent(source));
+      if (!base.commit?.sha) throw Error("无法确定起始分支，请重新检查");
+      await request("/git/refs", "POST", {
+        ref: "refs/heads/" + target,
+        sha: base.commit.sha,
+      });
+    }
+  }
   return {
+    initialize,
     check,
     read: (file) => policy.read(file, () => readFile(file, branch)),
     write: writeFile,

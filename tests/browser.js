@@ -21,6 +21,7 @@ async function open(width) {
       key = new URL(req.url()).pathname.split("/contents/")[1];
     let status = 200,
       json = { id: 12, private: !isPublic, default_branch: "main" };
+    if (req.url().includes("/branches?")) json = [{ name: "main" }];
     if (key) {
       const old = files.get(key);
       if (req.method() === "GET") {
@@ -98,17 +99,17 @@ async function sync() {
       .getByLabel("仓库访问令牌", { exact: true })
       .fill(process.env.GITEE ? "test" : "github_pat_test");
     const start = seq;
-    await click("测试连接");
-    await p.getByText(/可读取/).waitFor();
+    await click("绑定并同步");
+    await p.locator("dialog.bind-dialog").waitFor();
     assert.equal(seq, start);
-    await click("绑定个人数据仓库");
+
     await click("确认绑定并同步");
   } else await p.locator("button.cloud").click();
   await p.locator("button.cloud[data-state=ok]").waitFor();
   await p.waitForFunction(
     () =>
       document.body.innerText.includes("已同步") &&
-      !document.querySelector("#cloud fieldset").disabled,
+      !document.querySelector("#cloud fieldset")?.disabled,
   );
   await click("首页");
 }
@@ -252,6 +253,7 @@ try {
   await p.getByText(/未保存令牌/).waitFor();
   assert.equal(await p.locator("#cloud .form input").count(), 0);
   await p.getByLabel("记住访问令牌").check();
+  await click("高级设置");
   await p.getByLabel(/使用本地密码/).check();
   await p.getByPlaceholder(/设置至少/).fill("example-1234");
   await p

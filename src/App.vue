@@ -1,5 +1,9 @@
 <script setup>
-import { version as release } from "../package.json";
+import Profile from "./Profile.vue";
+import CloudSettings from "./CloudSettings.vue";
+import PreferenceSettings from "./PreferenceSettings.vue";
+import DataManagement from "./DataManagement.vue";
+import AboutPraxis from "./AboutPraxis.vue";
 import SyncGuide from "./SyncGuide.vue";
 import { nextTick, ref, shallowRef, computed, onMounted, watch } from "vue";
 import {
@@ -23,7 +27,6 @@ import {
   ChevronRight,
   X,
   Check,
-  History,
   Layers,
 } from "@lucide/vue";
 import { database, event, insert, apply, loadParts, uid } from "./data.js";
@@ -32,11 +35,11 @@ import { kinds, ABC, fields } from "./book.js";
 import BindDialog from "./BindDialog.vue";
 import {
   probe,
+  initializeBinding,
   recover,
   authorize,
   clearAccess,
   lock,
-  spaces,
   switchSpace,
 } from "./sync/session.js";
 import { spaceName } from "./data.js";
@@ -190,6 +193,7 @@ const {
   upgrade,
   available,
   latest,
+  onlineRelease,
   status,
   checked,
   show,
@@ -684,8 +688,18 @@ async function transferBinding(info, value, options) {
     pass.value = "";
     syncing.value = "";
   }
-  message("仓库绑定成功");
-  sync();
+  await completeBinding();
+}
+async function completeBinding() {
+  if (await sync()) {
+    if (page.value === 4 && settingsOpen.value && !sheet.value && !modal)
+      openSettings();
+    message(
+      stats.value?.boardStatus?.includes("待重试")
+        ? "已同步，学习看板待重试"
+        : "绑定成功，已同步",
+    );
+  }
 }
 function openFile(file, source) {
   safe("正在校验题库", async () => {
@@ -1213,6 +1227,7 @@ const draft = ref(""),
   editing = ref(false),
   showToken = ref(false),
   inspection = ref(),
+  testResult = ref(false),
   confirmation = ref(),
   lastSync = ref(),
   syncDetails = ref(),
@@ -1279,6 +1294,15 @@ const syncLabel = computed(
       error: "同步失败",
       ok: "已同步",
     })[cloudState.value],
+);
+const bindingStep = computed(() =>
+  syncing.value.includes("README")
+    ? "更新学习看板…"
+    : syncing.value.includes("上传")
+      ? "上传本地数据…"
+      : syncing.value.includes("读取")
+        ? "读取云端数据…"
+        : "正在同步…",
 );
 const recent = computed(() => {
   if (!lastSync.value) return "尚未同步";
@@ -1393,6 +1417,11 @@ async function readBinding() {
     message(e.message);
   }
 }
+const branchChoices = ref([]);
+watch(
+  () => config.value.url,
+  () => (branchChoices.value = []),
+);
 async function connect(test = false) {
   if (syncing.value) return;
   let run = false;
@@ -1402,13 +1431,26 @@ async function connect(test = false) {
     if (!value && vault.value && pass.value)
       value = await recover(vault.value, pass.value, bound.value.identity);
     if (!value) throw Error("请输入访问令牌或解锁已保存的令牌");
-    const info = await probe(config.value.url, config.value.branch, value);
+    if (!bound.value && authMode.value === "password" && pass.value.length < 10)
+      throw Error("本地密码至少 10 个字符");
+    const address = config.value.url,
+      requested = config.value.branch;
+    const info = await probe(address, requested, value, !bound.value);
+    if (address !== config.value.url || requested !== config.value.branch)
+      return;
+    if (info.choices) {
+      branchChoices.value = info.choices;
+      message("仓库没有默认分支，请选择同步分支");
+      return;
+    }
     inspection.value = info;
+    testResult.value = test;
     if (test) {
       message("读取成功，未写入仓库");
       return;
     }
     if (!bound.value) {
+      if (page.value !== 4 || !settingsOpen.value) return;
       confirmation.value = info;
       return;
     }
@@ -1474,19 +1516,26 @@ async function storeBinding(info, value) {
   syncStatus.value = "已授权";
 }
 async function bind() {
+  if (syncing.value || !confirmation.value) return;
   const info = confirmation.value;
   confirmation.value = null;
   syncing.value = "正在绑定";
   try {
-    await storeBinding({ ...info }, draft.value.trim());
-    message("已绑定 " + info.repo);
+    const value = draft.value.trim();
+    syncing.value = info.create ? "正在初始化仓库" : "正在核对仓库";
+    const checked = await lock(async () => {
+      if (await (await db).get("settings", "space"))
+        throw Error("本地已绑定，请刷新页面");
+      return initializeBinding({ ...info }, value);
+    });
+    await storeBinding({ ...checked }, value);
   } catch (e) {
     message(e.message);
     return;
   } finally {
     syncing.value = "";
   }
-  await sync();
+  await completeBinding();
 }
 async function forget(remove = false) {
   if (syncing.value) return;
@@ -1564,6 +1613,7 @@ async function setBoard(e) {
     return;
   }
   boardEnabled.value = e.target.checked;
+  if (!bound.value) return;
   const d = await db;
   await d.put("settings", boardEnabled.value, "board-enabled");
   if (bound.value && boardEnabled.value)
@@ -1634,6 +1684,7 @@ async function sync(manual = true, force = false) {
       else await reload();
       channel.postMessage("changed");
     }
+    return true;
   } catch (e) {
     conflict.value = e.message;
     blocked =
@@ -1966,7 +2017,7 @@ watch(frame, async (key) => {
       @upgrade="upgrade"
     />
     <main
-      :class="{ fx: prefs.themeAnimation }"
+      :class="{ fx: prefs.themeAnimation, profilePage: page === 4 }"
       @dragover.prevent
       @drop.prevent="openFile($event.dataTransfer.files[0])"
     >
@@ -2006,10 +2057,9 @@ watch(frame, async (key) => {
       </dialog>
       <BindDialog
         v-if="confirmation"
+        :pending="pending"
         :info="confirmation"
-        :mode="authMode"
         :board="boardEnabled"
-        :auto="config.auto"
         :count="catalog.length"
         @accept="bind"
         @cancel="confirmation = null"
@@ -2065,7 +2115,7 @@ watch(frame, async (key) => {
       </div>
       <div v-if="!playing" class="spread">
         <div>
-          <small
+          <small v-if="page !== 4"
             >{{
               ["今日学习", "题库管理", "练习中心", "学习报告", "个人空间"][
                 page
@@ -2744,376 +2794,273 @@ watch(frame, async (key) => {
         </section>
       </template>
       <template v-if="page === 4">
-        <section>
-          <h3>外观设置</h3>
-          <div
-            class="theme-tabs"
-            role="group"
-            aria-label="外观模式"
-            :style="{
-              '--tab': themes.findIndex((t) => t.id === displayedMode),
-            }"
+        <Profile
+          ><CloudSettings
+            :bound="bound"
+            :cloud-state="cloudState"
+            :sync-label="syncLabel"
+            :binding-step="bindingStep"
+            :recent="recent"
+            :cloud-summary="cloudSummary"
+            :syncing="syncing"
+            :auto="config.auto"
+            :conflict="conflict"
+            :settings-open="settingsOpen"
+            :board-status="stats?.boardStatus"
+            :blocked="blocked"
+            @auto="changeAuto"
+            @tap="tapCloud"
+            @toggle="openSettings"
+            @transfer="showSheet('transfer')"
           >
-            <button
-              v-for="t in themes"
-              :key="t.id"
-              :aria-pressed="displayedMode === t.id"
-              @click="chooseTheme(t.id, $event)"
-            >
-              <component :is="t.icon" />{{ t.label
-              }}{{ t.id === "system" ? "" : "模式" }}
-            </button>
-          </div>
-          <p>当前为{{ dark ? "夜间" : "白天" }}模式</p>
-          <label class="auto-switch theme-motion"
-            >主题切换动画<input
-              type="checkbox"
-              role="switch"
-              v-model="prefs.themeAnimation"
-          /></label>
-        </section>
-        <section>
-          <details class="manage">
-            <summary>刷题设置</summary>
-            <label class="pref"
-              ><input
-                type="checkbox"
-                v-model="practice.auto"
-              />答对后自动下一题</label
-            >
-            <SelectMenu
-              v-if="practice.auto"
-              title="自动下一题延迟"
-              :items="delayOptions"
-              v-model="practice.delay"
-            />
-            <label class="pref"
-              ><input
-                type="checkbox"
-                v-model="practice.align"
-              />新题目自动上移</label
-            >
-            <label class="pref"
-              ><input
-                type="checkbox"
-                v-model="practice.motion"
-              />切题动画</label
-            >
-          </details>
-        </section>
-        <section>
-          <h3>关于 Praxis</h3>
-          <p>
-            当前版本 {{ release }}（{{ version }}）　{{
-              latest && latest !== version ? "线上版本 " + latest : ""
-            }}
-          </p>
-          <p>
-            {{
-              available
-                ? "新版本已准备就绪"
-                : checking
-                  ? "正在检查更新…"
-                  : status
-            }}　{{ checked ? "上次检查 " + checked : "" }}
-          </p>
-          <button class="solid" :disabled="checking" @click="checkUpdate(true)">
-            检查更新</button
-          ><button
-            v-if="available"
-            @click="safeUpdate ? show() : message('请先结束考试或等待保存完成')"
-          >
-            查看更新
-          </button>
-        </section>
-        <section id="cloud">
-          <div class="spread">
-            <h3>云端同步</h3>
-            <small :class="{ bad: cloudState === 'error' }">{{
-              syncLabel
-            }}</small>
-          </div>
-          <template v-if="bound">
-            <div class="spread cloud-row">
-              <div>
-                <a :href="bound.repo" target="_blank" rel="noopener noreferrer"
-                  >{{
-                    bound.repo.includes("github.com/") ? "GitHub" : "Gitee"
-                  }}
-                  · {{ bound.repo.split("/").pop() }}</a
-                >
-                <p>{{ cloudState === "ok" ? recent : cloudSummary }}</p>
-              </div>
-              <label class="auto-switch"
-                >自动同步<input
-                  type="checkbox"
-                  :disabled="!!syncing"
-                  :checked="config.auto"
-                  @change="changeAuto"
-              /></label>
-            </div>
-            <p v-if="conflict" class="bad">{{ conflict }}</p>
-            <button
-              v-if="['auth', 'locked', 'error'].includes(cloudState)"
-              class="outline"
-              @click="tapCloud"
-            >
-              {{
-                cloudState === "locked"
-                  ? "解锁"
-                  : cloudState === "auth"
-                    ? "重新授权"
-                    : blocked
-                      ? "检查设置"
-                      : "重试"
-              }}
-            </button>
-          </template>
-          <p v-else>绑定个人仓库，在多台设备间同步题库和学习进度。</p>
-          <button v-if="!bound" class="outline" @click="showSheet('transfer')">
-            导入转移密令
-          </button>
-          <button
-            class="sync-toggle spread"
-            aria-label="展开或收起同步设置"
-            :aria-expanded="settingsOpen"
-            @click="openSettings"
-          >
-            {{ bound ? "同步设置" : "配置个人仓库" }}<ChevronRight />
-          </button>
-          <Transition name="fold"
-            ><div v-if="settingsOpen" class="sync-body">
-              <button
-                v-if="bound"
-                class="sync-toggle spread"
-                :disabled="!!syncing"
-                @click="showSheet('transfer')"
-              >
-                仓库转移<ChevronRight />
-              </button>
-              <SyncGuide
-                :model-value="guideOpen"
-                @update:model-value="toggleGuide"
-                :url="config.url"
-              />
-              <div v-if="bound" class="connection">
-                <a :href="bound.repo" target="_blank" rel="noopener noreferrer"
-                  >{{ bound.repo }} ↗</a
-                >
-                <p>
-                  {{ bound.branch }} ·
-                  {{ bound.public ? "公共仓库" : "私有仓库" }} ·
-                  {{
-                    vault
-                      ? usePassword
-                        ? "密码加密"
-                        : "设备加密"
-                      : token
-                        ? "仅本次授权"
-                        : "未保存令牌"
-                  }}
-                </p>
-              </div>
-              <fieldset :disabled="!!syncing">
-                <template v-if="!bound">
-                  <div class="form">
-                    <input
-                      v-model.trim="config.url"
-                      placeholder="https://gitee.com/用户名/数据仓库"
-                      autocomplete="off"
-                    />
-                    <input
-                      v-model.trim="config.branch"
-                      placeholder="分支（自动识别）"
-                    /></div
-                ></template>
-                <template v-if="!bound || !token || editing">
-                  <div class="auth-row">
-                    <input
-                      :type="showToken ? 'text' : 'password'"
-                      v-model="draft"
-                      autocomplete="off"
-                      placeholder="仓库访问令牌"
-                      aria-label="仓库访问令牌"
-                    />
-                    <button @click="showToken = !showToken">
-                      {{ showToken ? "隐藏" : "显示" }}
-                    </button>
-                  </div>
-                </template>
-                <label class="pref"
-                  ><input
-                    type="checkbox"
-                    :checked="remember"
-                    @change="changeRemember"
-                  />记住访问令牌</label
-                >
-                <small>{{
-                  remember
-                    ? "在此浏览器加密保存。共用设备建议取消勾选。"
-                    : "仅当前页面使用令牌，刷新后仍记住仓库。"
-                }}</small>
-                <div v-if="remember && (!bound || editing || !token)">
-                  <label class="pref"
-                    ><input
-                      type="checkbox"
-                      v-model="usePassword"
-                    />使用本地密码加密（每次打开需解锁）</label
-                  >
-                  <input
-                    v-if="usePassword"
-                    type="password"
-                    v-model="pass"
-                    autocomplete="off"
-                    :placeholder="
-                      vault ? '输入本地密码解锁' : '设置至少 10 个字符的密码'
-                    "
-                    @keyup.enter="connect()"
-                  />
-                </div>
-                <label v-if="!bound" class="pref"
-                  ><input
-                    type="checkbox"
-                    :checked="config.auto"
-                    @change="changeAuto"
-                  />自动同步</label
-                >
-                <template v-if="!bound">
-                  <label class="pref"
-                    ><input
-                      type="checkbox"
-                      :checked="boardEnabled"
-                      @change="setBoard"
-                    />自动更新私有仓库 README（整份覆盖）</label
-                  >
-                  <p class="bad" v-if="pending">
-                    绑定将合并并上传本地记录，包括 {{ pending }} 条待上传数据。
-                  </p>
-                </template>
-                <p v-if="inspection">
-                  可读取 {{ inspection.repo }} · {{ inspection.branch }} ·
-                  {{ inspection.public ? "公共" : "私有" }} ·
-                  {{ inspection.hasData ? "已有数据" : "未发现同步索引" }} ·
-                  {{
-                    inspection.hasReadme ? "已有 README" : "无 README"
-                  }}。写入权限以实际同步为准。
-                </p>
-                <div class="row">
-                  <button class="outline" @click="connect(true)">
-                    测试连接
-                  </button>
-                  <button
-                    v-if="!bound || editing || !token"
-                    class="solid"
-                    @click="connect()"
-                  >
-                    {{
-                      !bound
-                        ? "绑定个人数据仓库"
-                        : editing
-                          ? "保存并同步"
-                          : "连接并同步"
-                    }}
-                  </button>
-
-                  <button v-if="editing && token" @click="cancelEdit">
-                    取消修改
-                  </button>
-                </div>
-                <details v-if="bound" class="manage">
-                  <summary>管理仓库配置</summary>
-                  <button @click="editing = true">更新令牌或加密方式</button>
-                  <button v-if="vault || token" @click="forget()">
-                    清除访问令牌
-                  </button>
-                  <button @click="forget(true)">解除绑定</button>
-                  <button @click="migrate">更换仓库并迁移本地数据</button>
-                </details>
-                <details class="manage">
-                  <summary>独立本地空间</summary>
-                  <p>
-                    使用新仓库的数据时可新建隔离空间，原空间仍保留在此设备。切换将重新加载页面。
-                  </p>
-                  <button
-                    v-for="(n, i) in spaces()"
-                    :disabled="n === spaceName"
-                    @click="switchSpace(n)"
-                  >
-                    空间 {{ i + 1 }}{{ n === spaceName ? "（当前）" : "" }}
-                  </button>
-                  <button @click="switchSpace()">新建独立空间</button>
-                </details>
-              </fieldset>
-
-              <details class="manage" ref="syncDetails" v-if="bound">
-                <summary>同步详情</summary>
-                <small
-                  >{{
-                    lastSync ? new Date(lastSync).toLocaleString() : "尚未同步"
-                  }}
-                  · 待上传 {{ pending }} 条</small
-                >
-                <p v-if="stats">
-                  请求 {{ stats.requests }} 次 · 上传 {{ stats.sent }} B · 下载
-                  {{ stats.received }} B
-                </p>
-              </details>
-              <details class="manage board-settings" v-if="bound">
-                <summary>个人仓库学习看板</summary>
-                <label
-                  ><input
-                    type="checkbox"
-                    :checked="boardEnabled && !bound?.public"
-                    :disabled="!!syncing || bound?.public"
-                    @change="setBoard"
-                  />
-                  自动更新私有仓库 README</label
-                >
-                <p>
-                  {{
-                    bound?.public
-                      ? "公共仓库仅允许手动确认后生成。"
-                      : "展示题库名、章节和学习统计，更新会整份覆盖此分支的 README.md。关闭后不会删除已有看板。"
-                  }}
-                </p>
-                <small v-if="boardTime"
-                  >本机最近写入
-                  {{ new Date(boardTime).toLocaleString() }}　</small
-                >
-                <small role="status">{{ stats?.boardStatus }}</small>
-                <div class="row">
-                  <button
-                    class="outline"
-                    :disabled="!!syncing || !token"
-                    @click="sync(true, true)"
-                  >
-                    立即更新看板
-                  </button>
+            <Transition name="fold"
+              ><div v-if="settingsOpen" class="sync-body">
+                <div v-if="bound" class="connection">
                   <a
-                    v-if="bound"
                     :href="bound.repo"
                     target="_blank"
                     rel="noopener noreferrer"
-                    >查看个人仓库 ↗</a
+                    >{{ bound.repo }} ↗</a
                   >
+                  <p>
+                    {{ bound.branch }} ·
+                    {{ bound.public ? "公共仓库" : "私有仓库" }} ·
+                    {{
+                      vault
+                        ? usePassword
+                          ? "密码加密"
+                          : "设备加密"
+                        : token
+                          ? "仅本次授权"
+                          : "未保存令牌"
+                    }}
+                  </p>
                 </div>
-              </details>
-            </div></Transition
-          >
-        </section>
-        <section>
-          <h3>本地备份</h3>
-          <p>包含所有题库和学习记录，不含访问令牌。恢复时按记录 ID 合并。</p>
-          <div class="row">
-            <button class="solid" @click="backup">导出完整备份</button
-            ><label class="outline"
-              ><History />恢复备份<input
-                type="file"
-                accept=".gz"
-                @change="readFile($event, restore)"
-            /></label>
-          </div>
-        </section>
+                <fieldset :disabled="!!syncing">
+                  <template v-if="!bound">
+                    <div class="form">
+                      <strong>仓库地址</strong>
+                      <input
+                        aria-label="仓库地址"
+                        v-model.trim="config.url"
+                        placeholder="https://gitee.com/用户名/数据仓库"
+                        autocomplete="off"
+                      /></div
+                  ></template>
+                  <template v-if="!bound || !token || editing">
+                    <strong>访问令牌</strong>
+                    <div class="auth-row">
+                      <input
+                        :type="showToken ? 'text' : 'password'"
+                        v-model="draft"
+                        autocomplete="off"
+                        placeholder="仓库访问令牌"
+                        aria-label="仓库访问令牌"
+                      />
+                      <button @click="showToken = !showToken">
+                        {{ showToken ? "隐藏" : "显示" }}
+                      </button>
+                    </div>
+                  </template>
+                  <label class="auto-switch option-switch"
+                    ><input
+                      type="checkbox"
+                      :checked="remember"
+                      @change="changeRemember"
+                    />记住访问令牌</label
+                  >
+                  <small>{{
+                    remember
+                      ? "在此浏览器加密保存。共用设备建议取消勾选。"
+                      : "仅当前页面使用令牌，刷新后仍记住仓库。"
+                  }}</small>
+                  <label v-if="!bound" class="auto-switch option-switch"
+                    ><input
+                      type="checkbox"
+                      :checked="config.auto"
+                      @change="changeAuto"
+                    />自动同步</label
+                  >
+                  <SelectMenu
+                    v-if="branchChoices.length && !bound"
+                    title="同步分支"
+                    :items="
+                      branchChoices.map((value) => ({ value, label: value }))
+                    "
+                    v-model="config.branch"
+                  />
+                  <details
+                    class="manage"
+                    v-if="!bound || editing || !token"
+                    :open="!!bound && usePassword"
+                  >
+                    <summary>高级设置</summary>
+                    <label v-if="!bound && !branchChoices.length"
+                      >同步分支<input
+                        v-model.trim="config.branch"
+                        placeholder="自动识别"
+                    /></label>
+                    <div v-if="remember && (!bound || editing || !token)">
+                      <label class="auto-switch option-switch"
+                        ><input
+                          type="checkbox"
+                          v-model="usePassword"
+                        />使用本地密码加密（每次打开需解锁）</label
+                      >
+                      <input
+                        v-if="usePassword"
+                        type="password"
+                        v-model="pass"
+                        autocomplete="off"
+                        :placeholder="
+                          vault
+                            ? '输入本地密码解锁'
+                            : '设置至少 10 个字符的密码'
+                        "
+                        @keyup.enter="connect()"
+                      />
+                    </div>
+                    <template v-if="!bound">
+                      <label class="auto-switch option-switch"
+                        ><input
+                          type="checkbox"
+                          :checked="boardEnabled"
+                          @change="setBoard"
+                        />自动更新学习看板</label
+                      >
+                    </template>
+                  </details>
+                  <p v-if="inspection && bound && testResult">
+                    可读取 {{ inspection.repo }} · {{ inspection.branch }} ·
+                    {{ inspection.public ? "公共" : "私有" }} ·
+                    {{ inspection.hasData ? "已有数据" : "未发现同步索引" }} ·
+                    {{
+                      inspection.hasReadme ? "已有 README" : "无 README"
+                    }}。写入权限以实际同步为准。
+                  </p>
+                  <div class="row">
+                    <button v-if="bound" class="outline" @click="connect(true)">
+                      测试连接
+                    </button>
+                    <button
+                      v-if="!bound || editing || !token"
+                      class="solid"
+                      @click="connect()"
+                    >
+                      {{
+                        !bound
+                          ? syncing || "绑定并同步"
+                          : editing
+                            ? "保存并同步"
+                            : "连接并同步"
+                      }}
+                    </button>
+
+                    <button v-if="editing && token" @click="cancelEdit">
+                      取消修改
+                    </button>
+                  </div>
+                  <details v-if="bound" class="manage">
+                    <summary>管理仓库配置</summary>
+                    <button @click="editing = true">更新令牌或加密方式</button>
+                    <button v-if="vault || token" @click="forget()">
+                      清除访问令牌
+                    </button>
+                    <button @click="forget(true)">解除绑定</button>
+                    <button @click="migrate">更换仓库并迁移本地数据</button>
+                  </details>
+                </fieldset>
+                <SyncGuide
+                  :model-value="guideOpen"
+                  @update:model-value="toggleGuide"
+                  :url="config.url"
+                />
+
+                <details class="manage" ref="syncDetails" v-if="bound">
+                  <summary>同步详情</summary>
+                  <small
+                    >{{
+                      lastSync
+                        ? new Date(lastSync).toLocaleString()
+                        : "尚未同步"
+                    }}
+                    · 待上传 {{ pending }} 条</small
+                  >
+                  <p v-if="stats">
+                    请求 {{ stats.requests }} 次 · 上传 {{ stats.sent }} B ·
+                    下载 {{ stats.received }} B
+                  </p>
+                </details>
+                <details class="manage board-settings" v-if="bound">
+                  <summary>个人仓库学习看板</summary>
+                  <label
+                    ><input
+                      type="checkbox"
+                      :checked="boardEnabled && !bound?.public"
+                      :disabled="!!syncing || bound?.public"
+                      @change="setBoard"
+                    />
+                    自动更新学习看板</label
+                  >
+                  <p>
+                    {{
+                      bound?.public
+                        ? "公共仓库仅允许手动确认后生成。"
+                        : "展示题库名、章节和学习统计，更新会整份覆盖此分支的 README.md。关闭后不会删除已有看板。"
+                    }}
+                  </p>
+                  <small v-if="boardTime"
+                    >本机最近写入
+                    {{ new Date(boardTime).toLocaleString() }}　</small
+                  >
+                  <small role="status">{{ stats?.boardStatus }}</small>
+                  <div class="row">
+                    <button
+                      class="outline"
+                      :disabled="!!syncing || !token"
+                      @click="sync(true, true)"
+                    >
+                      立即更新看板
+                    </button>
+                    <a
+                      v-if="bound"
+                      :href="bound.repo"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      >查看个人仓库 ↗</a
+                    >
+                  </div>
+                </details>
+              </div></Transition
+            >
+          </CloudSettings>
+
+          <PreferenceSettings
+            :displayed-mode="displayedMode"
+            :dark="dark"
+            :practice="practice"
+            :delay-options="delayOptions"
+            :choose-theme="chooseTheme"
+          />
+          <DataManagement
+            :bound="bound"
+            :syncing="syncing"
+            @backup="backup"
+            @restore="readFile($event, restore)"
+            @transfer="showSheet('transfer')"
+          />
+          <AboutPraxis
+            :version="version"
+            :online="onlineRelease"
+            :latest="latest"
+            :status="status"
+            :checked="checked"
+            :available="available"
+            :checking="checking"
+            @check="checkUpdate(true)"
+            @show="safeUpdate ? show() : message('请先结束考试或等待保存完成')"
+          />
+        </Profile>
       </template>
     </main>
   </div>

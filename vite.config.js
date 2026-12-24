@@ -32,6 +32,7 @@ export default defineConfig({
           fileName: "version.json",
           source: JSON.stringify({
             version: revision(),
+            release: process.env.npm_package_version,
             buildTime: new Date().toISOString(),
           }),
         });

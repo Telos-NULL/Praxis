@@ -1,6 +1,6 @@
 <script setup>
 import { onMounted, ref } from "vue";
-defineProps(["info", "mode", "auto", "board", "count"]);
+defineProps(["info", "board", "count", "pending"]);
 defineEmits(["accept", "cancel"]);
 const dialog = ref(),
   risk = ref(false);
@@ -13,31 +13,30 @@ onMounted(() => dialog.value.showModal());
     aria-label="确认绑定"
     @cancel.prevent="$emit('cancel')"
   >
-    <h2>绑定个人数据仓库</h2>
+    <h2>确认绑定</h2>
     <strong>{{ info.repo }}</strong>
     <p>
       {{ info.public ? "公共" : "私有" }}仓库 · {{ info.branch }} 分支 ·
-      {{ info.hasData ? "已有云端数据" : "尚无 Praxis 数据" }}
+      {{ info.hasData ? "已有学习数据" : "首次初始化" }}
     </p>
-    <p>
-      本机 {{ count }} 个题库与云端记录将双向合并。{{
-        auto ? "下次授权后自动同步。" : "之后手动同步。"
-      }}
-    </p>
-    <p>
+    <p v-if="info.create">
       {{
-        mode === "device"
-          ? "此浏览器加密保存令牌，打开时自动恢复。"
-          : mode === "password"
-            ? "加密保存令牌，下次需本地密码解锁。"
-            : "仅本次使用令牌，刷新后需重新输入。"
+        info.source ? "将从 " + info.source + " 创建" : "将初始化空仓库并创建"
+      }}
+      {{ info.branch }} 分支。
+    </p>
+    <p>
+      本机 {{ count }} 个题库与云端记录将合并并同步。<span v-if="pending"
+        >待上传 {{ pending }} 条。</span
+      >
+    </p>
+    <p v-if="board && !info.public" :class="{ bad: info.hasReadme }">
+      {{
+        info.hasReadme
+          ? "原有 README.md 将被整份替换为学习看板。"
+          : "将自动生成学习看板（README.md）。"
       }}
     </p>
-    <p class="bad" v-if="board && !info.public">
-      Praxis 将{{ info.hasReadme ? "整份覆盖" : "创建" }}本分支根目录
-      README.md，后续更新将替换其中全部内容。请确认这是专用数据仓库。
-    </p>
-    <p v-else>自动更新 README 已关闭。手动更新看板会整份覆盖 README.md。</p>
     <label v-if="info.public" class="bad"
       ><input
         type="checkbox"
