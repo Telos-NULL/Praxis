@@ -60,6 +60,8 @@ import {
   summary,
   rebuildList,
 } from "./memory.js";
+import { provide } from "vue";
+import SelectMenu from "./SelectMenu.vue";
 import SyncButton from "./SyncButton.vue";
 import { navigation } from "./navigation.js";
 import Recall from "./Recall.vue";
@@ -147,9 +149,11 @@ async function showHistory(x) {
   logEntry = { id: uid(), data: record };
   routes.move({ ...snapshot(), log: logEntry.id });
 }
+const menuOpen = ref(false);
 const safeUpdate = computed(
   () =>
     loaded.value &&
+    !menuOpen.value &&
     !confirmation.value &&
     !promptUnlock.value &&
     !editing.value &&
@@ -201,15 +205,62 @@ const daily = computed(() =>
       )
     : bank.value?.plan.daily || 30,
 );
-const chapters = computed(() => [...new Set(questions.value.map((q) => q.c))]);
-const filtered = computed(() =>
-  questions.value.filter(
-    (q) =>
-      (!chapter.value || q.c === chapter.value) &&
-      (kind.value === "" || q.k === kind.value) &&
-      (!query.value || [q.n, q.t, ...q.o].join(" ").includes(query.value)),
-  ),
+const bankOptions = computed(() =>
+  active.value.map((s) => ({
+    value: s.b,
+    label: name(s),
+    short: s.bank.meta[1],
+    count: s.bank.count,
+  })),
 );
+const strategies = computed(() =>
+  ["新建", "追加", "更新", "完整替换"]
+    .slice(0, active.value.length ? 4 : 1)
+    .map((label, i) => ({
+      label,
+      value: label,
+      description: [
+        "创建独立题库",
+        "保留已有题目，只添加新题",
+        "更新匹配题目，保留未变题目的进度",
+        "仅保留本次导入的题目",
+      ][i],
+      danger: i === 3,
+    })),
+);
+const ranges = computed(() => {
+  const chapters = new Map(),
+    types = kinds.map((label, value) => ({ label, value, count: 0 })),
+    rows = [];
+  let chapterTotal = 0,
+    kindTotal = 0;
+  for (const q of questions.value) {
+    if (!chapters.has(q.c))
+      chapters.set(q.c, { label: q.c, value: q.c, count: 0 });
+    if (query.value && ![q.n, q.t, ...q.o].join(" ").includes(query.value))
+      continue;
+    const matchesChapter = !chapter.value || chapter.value === q.c,
+      matchesKind = kind.value === "" || kind.value === q.k;
+    if (matchesChapter) {
+      types[q.k].count++;
+      kindTotal++;
+    }
+    if (matchesKind) {
+      chapters.get(q.c).count++;
+      chapterTotal++;
+    }
+    if (matchesChapter && matchesKind) rows.push(q);
+  }
+  return {
+    rows,
+    chapters: [
+      { label: "全部章节", value: "", count: chapterTotal },
+      ...chapters.values(),
+    ],
+    types: [{ label: "全部题型", value: "", count: kindTotal }, ...types],
+  };
+});
+const filtered = computed(() => ranges.value.rows);
 watch([query, chapter, kind], () => (offset.value = 0));
 function message(t) {
   notice.value = t;
@@ -433,6 +484,17 @@ async function restorePage(r, reverse) {
   else window.scrollTo(0, 0);
 }
 const routes = navigation(snapshot, restorePage, canLeave);
+provide("openMenu", (dismiss) => {
+  const ok = routes.openMenu(async () => {
+    try {
+      await dismiss();
+    } finally {
+      menuOpen.value = false;
+    }
+  });
+  if (ok) menuOpen.value = true;
+  return ok;
+});
 function go(i, task = false, replace = false) {
   const id = task ? session.value?.id : null;
   if (
@@ -1570,13 +1632,15 @@ const chapterStats = computed(() => {
             }}
           </h1>
         </div>
-        <select
+        <SelectMenu
           v-if="!playing && active.length && page !== 1 && page !== 4"
-          :value="current"
-          @change="select(active.find((s) => s.b === $event.target.value))"
-        >
-          <option v-for="s in active" :value="s.b">{{ name(s) }}</option>
-        </select>
+          class="subject"
+          title="切换题库"
+          bank
+          :items="bankOptions"
+          :model-value="current"
+          @update:model-value="select(active.find((s) => s.b === $event))"
+        />
       </div>
       <template
         v-if="(!bank && page !== 4 && page !== 1) || (page === 1 && !preview)"
@@ -1644,18 +1708,18 @@ const chapterStats = computed(() => {
             </p>
           </div>
           <div v-if="!preview.errors.length" class="row">
-            <select v-model="strategy">
-              <option
-                v-for="s in active.length
-                  ? ['新建', '追加', '更新', '完整替换']
-                  : ['新建']"
-              >
-                {{ s }}
-              </option>
-            </select>
-            <select v-if="strategy !== '新建'" v-model="target">
-              <option v-for="s in active" :value="s.b">{{ name(s) }}</option>
-            </select>
+            <SelectMenu
+              title="导入方式"
+              v-model="strategy"
+              :items="strategies"
+            />
+            <SelectMenu
+              v-if="strategy !== '新建'"
+              title="目标题库"
+              bank
+              v-model="target"
+              :items="bankOptions"
+            />
             <button class="solid" @click="commit">确认导入</button>
           </div>
         </section>
@@ -1711,21 +1775,20 @@ const chapterStats = computed(() => {
             ><button @click="remove(s)">
               {{ s.deleted ? "恢复题库" : "移入回收站" }}
             </button>
-            <select
+            <SelectMenu
               v-if="s.versions.length > 1"
-              @change="
-                restoreVersion(s, $event.target.value);
-                $event.target.value = '';
+              title="历史版本"
+              :items="
+                s.versions.map((v) => ({
+                  value: v.id,
+                  label: new Date(v.time).toLocaleString(),
+                  count: v.count,
+                }))
               "
-            >
-              <option value="">历史版本</option>
-              <option v-for="v in s.versions" :value="v.id">
-                {{ new Date(v.time).toLocaleString() }} · {{ v.count }}题
-              </option>
-            </select>
-          </div>
-        </section></template
-      >
+              @update:model-value="restoreVersion(s, $event)"
+            />
+          </div></section
+      ></template>
       <template v-if="bank && page === 0">
         <section class="hero">
           <div>
@@ -1791,15 +1854,16 @@ const chapterStats = computed(() => {
           </button>
           <h3>练习范围</h3>
           <div class="row">
-            <select v-model="chapter">
-              <option value="">全部章节</option>
-              <option v-for="c in chapters">{{ c }}</option></select
-            ><select v-model="kind">
-              <option value="">全部题型</option>
-              <option v-for="(k, i) in kinds" :value="i">
-                {{ k }}
-              </option></select
-            ><input v-model="query" placeholder="搜索题号、内容" />
+            <SelectMenu
+              title="章节"
+              v-model="chapter"
+              :items="ranges.chapters"
+            />
+            <SelectMenu
+              title="题型"
+              v-model="kind"
+              :items="ranges.types"
+            /><input v-model="query" placeholder="搜索题号、内容" />
           </div>
           <p>匹配 {{ filtered.length }} 道题</p>
           <div class="row">

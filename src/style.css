@@ -4,7 +4,6 @@
 body,
 button,
 input,
-select,
 textarea {
   font:
     15px/1.6 "Segoe UI",
@@ -13,8 +12,7 @@ textarea {
 }
 button,
 a,
-label,
-select {
+label {
   cursor: pointer;
 }
 button,
@@ -264,8 +262,7 @@ hr + hr {
   color: white;
 }
 input,
-textarea,
-select {
+textarea {
   background: var(--panel);
   color: var(--ink);
   border: 1px solid var(--line);
@@ -279,12 +276,6 @@ input[type="file"] {
 }
 input[type="number"] {
   width: 76px;
-}
-select {
-  max-width: 45%;
-}
-.row select {
-  max-width: 100%;
 }
 .form {
   grid-template-columns: 1fr 1fr;
@@ -1095,4 +1086,8 @@ section.unbound {
   main.fx .sync-toggle svg {
     transition: transform 0.18s;
   }
+}
+html:has(.picker-panel[open]) {
+  overflow: hidden;
+  scrollbar-gutter: stable;
 }

@@ -13,6 +13,13 @@ export function navigation(read, restore, canLeave) {
   }
   save();
   write(true);
+  let overlay;
+  function openMenu(dismiss) {
+    if (overlay) return false;
+    overlay = dismiss;
+    h.pushState({ tab, index, menu: true }, "");
+    return true;
+  }
   function move(route, replace = false) {
     if (!canLeave(route)) return false;
     save();
@@ -30,6 +37,16 @@ export function navigation(read, restore, canLeave) {
     else move({ page: 0 }, true);
   }
   window.addEventListener("popstate", (e) => {
+    if (overlay) {
+      const dismiss = overlay;
+      overlay = null;
+      dismiss();
+      if (e.state?.tab === tab && e.state.index === index) return;
+    }
+    if (e.state?.menu && e.state.tab === tab && e.state.index === index) {
+      h.back();
+      return;
+    }
     if (undo) {
       undo = false;
       return;
@@ -46,5 +63,5 @@ export function navigation(read, restore, canLeave) {
     index = to;
     restore(target, to < previous);
   });
-  return { move, back };
+  return { move, back, openMenu };
 }
