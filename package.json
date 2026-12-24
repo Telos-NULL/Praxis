@@ -12,7 +12,7 @@
     "vite-plugin-pwa": "^2.0.0"
   },
   "name": "praxis",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -20,6 +20,7 @@
     "test": "node --test tests/core.test.js tests/board.test.js tests/transfer.test.js",
     "library": "node tests/library.js",
     "select": "node tests/select.js",
+    "feedback": "node tests/feedback.js",
     "home": "node tests/home.js",
     "practice": "node tests/practice.js",
     "media": "node tests/media.js",

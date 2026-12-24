@@ -1735,12 +1735,15 @@ async function submit(rating) {
     result.value = ok;
     if (subjective) await next();
     else if (ok) scheduleNext();
-    else if (practice.value.align)
-      nextTick(() =>
-        questionCard.value
-          ?.querySelector("aside")
-          ?.scrollIntoView({ block: "nearest" }),
-      );
+    else if (practice.value.align) {
+      const key = frame.value;
+      nextTick(() => {
+        if (key === frame.value && !menuOpen.value)
+          questionCard.value
+            ?.querySelector("aside")
+            ?.scrollIntoView({ block: "nearest" });
+      });
+    }
   } catch (err) {
     message("保存失败：" + err.message);
   } finally {
@@ -2682,8 +2685,9 @@ function verdict(i) {
       ? "错选"
       : "";
 }
-let autoTimer;
+let autoTimer, feedbackFrame;
 function stopAuto() {
+  cancelAnimationFrame(feedbackFrame);
   clearTimeout(autoTimer);
 }
 const frame = computed(() =>
@@ -2704,16 +2708,21 @@ function scheduleNext() {
     details.value
   )
     return;
-  autoTimer = setTimeout(() => {
-    if (
-      frame.value === key &&
-      result.value === true &&
-      !saving.value &&
-      !document.hidden &&
-      !document.querySelector("dialog[open]")
-    )
-      next();
-  }, practice.value.delay);
+  // Let the committed verdict paint before counting the user's reading time.
+  feedbackFrame = requestAnimationFrame(() => {
+    feedbackFrame = requestAnimationFrame(() => {
+      autoTimer = setTimeout(() => {
+        if (
+          frame.value === key &&
+          result.value === true &&
+          !saving.value &&
+          !document.hidden &&
+          !document.querySelector("dialog[open]")
+        )
+          next();
+      }, practice.value.delay);
+    });
+  });
 }
 watch(
   [frame, menuOpen, details, () => practice.value.auto, () => document.hidden],
@@ -3518,8 +3527,9 @@ watch(frame, async (key) => {
                 v-if="q.k < 3"
                 class="option"
                 v-for="(opt, i) in q.o"
+                :key="frame + '/' + i"
                 :class="{
-                  selected: pick.includes(ABC[i]),
+                  selected: !shown && pick.includes(ABC[i]),
                   good:
                     shown &&
                     !exam &&

@@ -40,10 +40,15 @@ label.outline {
   text-decoration: none;
   font-weight: 600;
 }
-button:hover,
+@media (hover: hover) {
+  button:hover,
+  .modes button:hover {
+    background: var(--soft);
+    color: var(--green);
+  }
+}
 .selected,
-aside,
-.modes button:hover {
+aside {
   background: var(--soft);
   color: var(--green);
 }
@@ -1316,17 +1321,26 @@ summary:focus:not(:focus-visible) {
 }
 .option.good {
   color: light-dark(#126436, #9cf4bd);
-  background: light-dark(#dcfce7, #163d32);
+  background-color: #dcfce7;
   border-color: light-dark(#21864e, #61bf8f);
 }
 .option.bad {
   color: light-dark(#a21820, #ffb0ae);
-  background: light-dark(#fee2e2, #502b31);
+  background-color: #fee2e2;
   border-color: light-dark(#c92f39, #ed888a);
 }
 .option.missed {
-  background: light-dark(#fef3c7, #50401e);
+  background-color: #fef3c7;
   border-color: light-dark(#c07506, #efa740);
+}
+.dark .option.good {
+  background-color: #163d32;
+}
+.dark .option.bad {
+  background-color: #502b31;
+}
+.dark .option.missed {
+  background-color: #50401e;
 }
 .option.missed,
 .miss-text {
@@ -1364,17 +1378,11 @@ aside {
 }
 @media (prefers-reduced-motion: no-preference) {
   .animated .option {
-    transition:
-      background 0.18s,
-      border-color 0.18s,
-      transform 0.1s;
+    transition: transform 0.1s;
   }
   .animated .option:active,
   button:active {
     transform: scale(0.98);
-  }
-  .animated .verdict {
-    animation: enter 0.2s;
   }
   .animated progress::-webkit-progress-value {
     transition: width 0.22s;

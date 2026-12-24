@@ -4,7 +4,7 @@ Praxis 是一款支持离线使用的个人刷题网页。用 Excel 或 WPS 制�
 
 [在线使用](https://telos-null.github.io/Praxis/) · [下载 Excel 模板](https://telos-null.github.io/Praxis/Praxis_题库导入模板.xlsx) · [配置同步](#个人同步仓库)
 
-> Praxis 4.0.0 沿用 Praxis 3.x 的本地数据库和云端目录。使用图文题库前，请先在各设备更新到 4.0.0。
+> Praxis 4.0.1 沿用 Praxis 3.x 的本地数据库和云端目录。使用图文题库前，请先在各设备更新到 4.0.0。
 
 ## 快速开始
 
