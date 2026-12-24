@@ -203,7 +203,7 @@ try {
         ["none", "none", "none"],
       );
       assert.equal(await p.locator(".theme-status").textContent(), "");
-      assert.equal(mask.match(/gradient/g)?.length, 6);
+      assert.ok(mask.includes("data:image/svg+xml"));
       await idle();
       await p
         .locator(".theme-status")

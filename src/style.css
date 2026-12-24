@@ -497,36 +497,18 @@ aside {
       var(--ramp)
     );
   }
-  /* Four corners and two strips soften only the moving boundary. */
   :root[data-theme-shape="rect"][data-theme-fx="expand"]::view-transition-new(
       root
     ),
   :root[data-theme-shape="rect"][data-theme-fx="shrink"]::view-transition-old(
       root
     ) {
-    --l: var(--theme-left);
-    --t: var(--theme-top);
-    --r: var(--theme-right);
-    --b: var(--theme-bottom);
-    --band:
-      transparent 0, var(--wave-ink) var(--edge),
-      var(--wave-ink) calc(100% - var(--edge)), transparent 100%;
     --w: var(--wave-radius);
-    mask:
-      radial-gradient(circle at right bottom, var(--ramp)) 0 0 / var(--l)
-        var(--t) no-repeat,
-      radial-gradient(circle at left bottom, var(--ramp)) var(--r) 0 /
-        calc(100% - var(--r)) var(--t) no-repeat,
-      radial-gradient(circle at right top, var(--ramp)) 0 var(--b) / var(--l)
-        calc(100% - var(--b)) no-repeat,
-      radial-gradient(circle at left top, var(--ramp)) var(--r) var(--b) /
-        calc(100% - var(--r)) calc(100% - var(--b)) no-repeat,
-      linear-gradient(to bottom, var(--band)) var(--l)
-        calc(var(--t) - var(--w)) / calc(var(--r) - var(--l))
-        calc(var(--b) - var(--t) + 2 * var(--w)) no-repeat,
-      linear-gradient(to right, var(--band)) calc(var(--l) - var(--w))
-        var(--t) / calc(var(--r) - var(--l) + 2 * var(--w))
-        calc(var(--b) - var(--t)) no-repeat;
+    mask: var(--theme-rect) calc(var(--theme-left) - var(--w))
+      calc(var(--theme-top) - var(--w)) /
+      calc(var(--theme-right) - var(--theme-left) + 2 * var(--w))
+      calc(var(--theme-bottom) - var(--theme-top) + 2 * var(--w)) no-repeat;
+    opacity: var(--wave-alpha);
   }
   :root[data-theme-fx="shrink"]::view-transition-old(root) {
     z-index: 1;
@@ -542,6 +524,11 @@ aside {
   initial-value: 0px;
 }
 /* Only the small footprint at the trigger fades in or out. */
+@property --wave-alpha {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
 @property --wave-ink {
   syntax: "<color>";
   inherits: false;
@@ -549,10 +536,12 @@ aside {
 }
 @keyframes reveal-theme {
   0% {
+    --wave-alpha: 0;
     --wave-ink: transparent;
   }
   15%,
   100% {
+    --wave-alpha: 1;
     --wave-ink: black;
   }
   from {

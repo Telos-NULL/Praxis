@@ -16,6 +16,20 @@ export const themes = [
   { id: "system", label: "跟随设备", icon: Contrast },
 ];
 
+// The SVG viewport grows with mask-size. A single rounded rect avoids tile seams.
+// Blur only its alpha, never the page. Stop increasing blur on large displays.
+function rectMask(coreHeight, feather) {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="none">
+ <style>rect{
+ --r:calc(50vh - ${coreHeight / 2}px);
+ --pad:min(${feather / 2}px,calc(var(--r) * .24));
+ x:var(--pad);y:var(--pad);
+ width:calc(100vw - 2 * var(--pad));height:calc(100vh - 2 * var(--pad));
+ rx:calc(var(--r) - var(--pad));ry:calc(var(--r) - var(--pad));
+ filter:blur(calc(var(--pad) / 3));
+ }</style><rect/></svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+}
 export function useTheme() {
   const root = document.documentElement;
   const system = matchMedia("(prefers-color-scheme: dark)");
@@ -131,14 +145,18 @@ export function useTheme() {
     if (origin) {
       const { circle, r, radius } = origin;
       // Keep the corner centers fixed. Growing their radius expands the outline evenly.
-      const left = Math.round(r.left + radius),
-        top = Math.round(r.top + radius);
-      const right = circle ? left : Math.round(r.right - radius),
-        bottom = circle ? top : Math.round(r.bottom - radius);
+      const snap = (value) =>
+        Math.round(value * devicePixelRatio) / devicePixelRatio;
+      const left = snap(r.left + radius),
+        top = snap(r.top + radius);
+      const right = circle ? left : snap(r.right - radius),
+        bottom = circle ? top : snap(r.bottom - radius);
       const feather =
         innerWidth <= 600
           ? Math.min(60, Math.max(40, innerWidth * 0.12))
           : Math.min(100, Math.max(80, innerWidth * 0.07));
+      if (!circle)
+        root.style.setProperty("--theme-rect", rectMask(bottom - top, feather));
       const limit = Math.ceil(
         Math.hypot(
           Math.max(left, innerWidth - right),

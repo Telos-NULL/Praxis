@@ -12,7 +12,7 @@
     "vite-plugin-pwa": "^2.0.0"
   },
   "name": "praxis",
-  "version": "3.5.3",
+  "version": "3.5.4",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -28,6 +28,7 @@
     "preview": "vite preview --host 127.0.0.1",
     "offline": "node tests/offline.js",
     "load": "node tests/load.js 100000",
+    "theme": "node tests/theme.js",
     "upgrade": "node tests/upgrade.js"
   }
 }
