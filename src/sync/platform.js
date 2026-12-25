@@ -1,4 +1,4 @@
-import { transport } from "./transport.js";
+import { transport, waitFor } from "./transport.js";
 export const names = { gitee: "Gitee", github: "GitHub" };
 export function detect(input) {
   return input
@@ -48,7 +48,81 @@ export function client(platform, input, token, branch = "", task = {}) {
   let head;
   const stats = task.stats;
   const policy = transport(gitee, task);
-  async function request(
+  // Coalesce concurrent challenges. Never replay a write without checking its result.
+  let checking,
+    verifiedRepo = task.expectedRepo;
+  async function verifyAuthorization() {
+    for (const [i, ms] of [500, 1500].entries()) {
+      task.report?.("正在重新验证…");
+      await waitFor(ms, task.signal);
+      try {
+        const info = await send();
+        if (
+          !info.id ||
+          typeof info.private !== "boolean" ||
+          (verifiedRepo &&
+            (String(verifiedRepo.id) !== String(info.id) ||
+              verifiedRepo.private !== info.private))
+        )
+          throw Error("仓库身份或可见性已变更，请重新验证");
+        return { info, retries: i + 1 };
+      } catch (e) {
+        e.retries = i + 1;
+        if (e.status !== 401) throw e;
+        if (i === 1) {
+          e.authRejected = true;
+          e.message = "授权验证失败，请检查令牌是否有效";
+          throw e;
+        }
+      }
+    }
+  }
+  async function request(suffix = "", method = "GET", body, raw, file) {
+    try {
+      return await send(suffix, method, body, raw, file);
+    } catch (e) {
+      if (e.status !== 401) throw e;
+      checking ??= verifyAuthorization().finally(() => {
+        checking = null;
+      });
+      let verified;
+      try {
+        verified = await checking;
+      } catch (err) {
+        // A failed repository probe must never be treated as a missing file.
+        if (err.status === 404)
+          throw Object.assign(Error("仓库不存在或当前令牌无权访问"), {
+            probeStatus: 404,
+            requestStep: "验证仓库",
+            requestMs: err.requestMs,
+            retries: err.retries,
+          });
+        throw err;
+      }
+      if (!suffix) return verified.info;
+      try {
+        if (method !== "GET") {
+          if (!suffix.startsWith("/contents/")) throw e;
+          const current = await readFile(file, branch);
+          if (
+            current?.sha &&
+            current.text ===
+              new TextDecoder("utf-8", { ignoreBOM: true }).decode(
+                Uint8Array.from(atob(body.content), (c) => c.charCodeAt(0)),
+              )
+          )
+            return { content: { sha: current.sha } };
+          if ((current?.sha || null) !== (body.sha || null))
+            throw Error("远程版本已变化，请重新同步");
+        }
+        return await send(suffix, method, body, raw, file);
+      } catch (err) {
+        err.retries = verified.retries;
+        throw err;
+      }
+    }
+  }
+  async function send(
     suffix = "",
     method = "GET",
     body,
@@ -57,17 +131,20 @@ export function client(platform, input, token, branch = "", task = {}) {
   ) {
     task.signal?.throwIfAborted();
     const writing = method !== "GET";
-    const step = writing
-      ? "上传 " + file
-      : !suffix
-        ? "验证仓库"
-        : suffix.startsWith("/branches")
-          ? "检查分支"
-          : suffix.startsWith("/commits")
-            ? "读取提交历史"
-            : suffix.startsWith("/contents?")
-              ? "核对仓库根目录"
-              : "读取 " + file;
+    const step =
+      writing && (suffix === "/branches" || suffix === "/git/refs")
+        ? "创建分支"
+        : writing
+          ? "上传 " + file
+          : !suffix
+            ? "验证仓库"
+            : suffix.startsWith("/branches")
+              ? "检查分支"
+              : suffix.startsWith("/commits")
+                ? "读取提交历史"
+                : suffix.startsWith("/contents?")
+                  ? "核对仓库根目录"
+                  : "读取 " + file;
     if (
       !writing &&
       (file.startsWith("praxis-v3/objects/") ||
@@ -120,7 +197,7 @@ export function client(platform, input, token, branch = "", task = {}) {
         throw Object.assign(
           Error(
             {
-              401: "令牌无效或已过期",
+              401: "仓库可访问，但当前操作授权失败，请检查权限后重试",
               403: writing
                 ? "写入被拒绝，请检查仓库文件写权限、分支保护或访问频率"
                 : "权限不足或访问频率受限",
@@ -128,7 +205,10 @@ export function client(platform, input, token, branch = "", task = {}) {
               409: "远程版本已变化，请重新同步",
               422: "文件版本或分支有变，请重新检查",
               429: "请求频繁，请稍后重试",
-            }[res.status] || names[platform] + " 请求失败 " + res.status,
+            }[res.status] ||
+              (res.status >= 500
+                ? "平台服务暂时不可用，请稍后重试"
+                : names[platform] + " 请求失败 " + res.status),
           ),
           {
             status: res.status,
@@ -138,7 +218,12 @@ export function client(platform, input, token, branch = "", task = {}) {
         );
       const text = await res.text().catch(network);
       if (stats) stats.received += bytes(text);
-      const response = raw ? text : JSON.parse(text);
+      let response;
+      try {
+        response = raw ? text : JSON.parse(text);
+      } catch {
+        throw Error("平台返回的数据格式异常，请稍后重试");
+      }
       task.signal?.throwIfAborted();
       return response;
     } catch (e) {
@@ -198,6 +283,7 @@ export function client(platform, input, token, branch = "", task = {}) {
       visibility: info.private ? "私有" : "公共",
       repositoryId: String(info.id),
     };
+    verifiedRepo = info;
     const preferred = info.default_branch;
     branch = branch.trim() || preferred || "";
     // Only enumerate all branches during discovery, not on each scheduled sync.

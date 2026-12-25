@@ -283,7 +283,8 @@ export async function sync(
       if (
         !force &&
         (!manual || unchanged) &&
-        cached?.day === day &&
+        cached?.timeZone === "Asia/Shanghai" &&
+        cached.day === day &&
         !cached.retry
       ) {
         if (cached.sha === revision) {
@@ -310,7 +311,7 @@ export async function sync(
       }
       if (!force) committed?.({ ...stats, boardStatus: "后台更新中" });
       signal?.throwIfAborted();
-      report?.("更新个人学习看板");
+      report?.("更新仓库首页");
       if (await db.count("queue")) throw Error("有新作答，等待下次同步");
       const states = await readProjection(db);
       if (await db.count("queue")) throw Error("有新作答，等待下次同步");
@@ -334,13 +335,19 @@ export async function sync(
       stats.boardTime = wrote ? now : cached?.time;
       await db.put(
         "settings",
-        { time: stats.boardTime, day, sha: revision, checked: now },
+        {
+          time: stats.boardTime,
+          day,
+          sha: revision,
+          checked: now,
+          timeZone: "Asia/Shanghai",
+        },
         "board-cache",
       );
     } catch (e) {
       stats.boardStatus = signal?.aborted
-        ? "看板已停止，待重试"
-        : "看板待重试 · " + e.message;
+        ? "仓库首页更新已停止，待重试"
+        : "仓库首页更新待重试 · " + e.message;
       await db
         .put("settings", { retry: true, time: stats.boardTime }, "board-cache")
         .catch(() => {});

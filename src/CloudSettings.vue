@@ -49,7 +49,7 @@ defineEmits(["auto", "tap", "toggle", "transfer"]);
       </div>
       <p v-if="conflict" class="bad">{{ conflict }}</p>
       <small v-if="!settingsOpen && boardStatus?.includes('待重试')"
-        >同步完成，学习看板待重试</small
+        >同步完成，仓库首页更新待重试</small
       >
       <button
         v-if="['auth', 'locked', 'error'].includes(cloudState)"

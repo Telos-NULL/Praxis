@@ -155,12 +155,7 @@ async function sync() {
     await p
       .getByLabel("仓库访问令牌", { exact: true })
       .fill(process.env.GITEE ? "test" : "github_pat_test");
-    const start = seq;
     await click("绑定并同步");
-    await p.locator("dialog.bind-dialog").waitFor();
-    assert.equal(seq, start);
-
-    await click("确认绑定并同步");
   } else {
     // The previous success is still visible while the local permission check runs.
     const started = p.context().waitForEvent("request", {
@@ -245,8 +240,8 @@ try {
   await sync();
   assert.equal(readme(), "我的说明");
   await settings();
-  await click("个人仓库学习看板");
-  await p.getByText(/看板待重试/).waitFor();
+  await click("仓库首页展示");
+  await p.getByText(/仓库首页更新待重试/).waitFor();
   boardError = false;
   await sync();
   assert.ok(!readme().includes("我的说明"));
@@ -401,6 +396,12 @@ try {
   await p.getByPlaceholder("输入转移密码").fill("test-key-only-123");
   await click("解密并验证仓库");
   await p.locator(".transfer").getByLabel("记住访问令牌").uncheck();
+  assert.ok(
+    await p
+      .locator(".transfer")
+      .getByLabel(/在仓库首页展示学习进度/)
+      .isChecked(),
+  );
   await click("确认绑定并同步");
   await p.locator("button.cloud[data-state=ok]").waitFor();
   await p.locator("button.cloud[data-board-busy]").waitFor({ state: "hidden" });

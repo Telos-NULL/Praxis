@@ -6,6 +6,18 @@ import {
   renderBoard,
   publishBoard,
 } from "../src/sync/board.js";
+test("个人仓库使用北京时间，旧版 UTC 时间只更新一次", () => {
+  const old =
+    "# Praxis · 个人学习档案\n\n最近更新 2026-12-25 08:32 UTC\n\n正文\n";
+  const next = mergeReadme(old, "正文", Date.parse("2026-12-25T08:32:00Z"));
+  assert.equal(next, old.replace("08:32 UTC", "16:32 北京时间"));
+  const midnight = Date.parse("2026-12-31T16:01:00Z");
+  assert.equal(mergeReadme(next, "正文", midnight), next);
+  assert.match(
+    mergeReadme(next, "新内容", midnight),
+    /2027-01-01 00:01 北京时间/,
+  );
+});
 test("整份覆盖 README，内容不变不重复提交", () => {
   const original = "# 我的笔记\r\n内容";
   const first = mergeReadme(original, "一", 0);

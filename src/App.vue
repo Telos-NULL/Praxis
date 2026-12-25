@@ -916,10 +916,11 @@ async function completeBinding() {
       openSettings();
     message(
       stats.value?.boardStatus?.includes("待重试")
-        ? "已同步，学习看板待重试"
+        ? "已同步，仓库首页更新待重试"
         : "绑定成功，已同步",
     );
-  }
+  } else if (bound.value && !paused.value)
+    message("仓库已绑定，首次同步未完成。" + (conflict.value || "请稍后重试"));
 }
 function openFile(file, source) {
   safe("正在校验题库", async () => {
@@ -1963,13 +1964,15 @@ const syncLabel = computed(
     })[cloudState.value],
 );
 const bindingStep = computed(() =>
-  syncing.value.includes("README")
-    ? "更新学习看板…"
-    : syncing.value.includes("上传")
-      ? "上传本地数据…"
-      : syncing.value.includes("读取")
-        ? "读取云端数据…"
-        : "正在同步…",
+  syncing.value.startsWith("正在")
+    ? syncing.value
+    : syncing.value.includes("README")
+      ? "更新仓库首页…"
+      : syncing.value.includes("上传")
+        ? "上传本地数据…"
+        : syncing.value.includes("读取")
+          ? "读取云端数据…"
+          : "正在同步…",
 );
 const recent = computed(() => {
   if (!lastSync.value) return "尚未同步";
@@ -2047,6 +2050,7 @@ watch(
 );
 async function readBinding() {
   const d = await db;
+  diagnostic.value = null;
   promptUnlock.value = false;
   const b = await d.get("settings", "bound");
   const identity = await d.get("settings", "space");
@@ -2094,10 +2098,61 @@ watch(
   () => config.value.url,
   () => (branchChoices.value = []),
 );
+const diagnostic = ref(null);
+function reportFailure(e) {
+  const reason =
+    e.name === "TimeoutError"
+      ? "连接超时，请检查网络"
+      : e.name === "SyntaxError"
+        ? "数据格式异常，无法读取"
+        : e.message;
+  diagnostic.value = {
+    reason,
+    platform: config.value.url?.includes("gitee.com") ? "Gitee" : "GitHub",
+    step:
+      e.requestStep
+        ?.split(" · ")[0]
+        ?.replace(/^(上传|读取) .+/, "$1仓库文件") || "绑定检查",
+    status: e.status || e.probeStatus,
+    ms: e.requestMs,
+    retries: e.retries || 0,
+  };
+  return reason;
+}
+function bindingTask() {
+  diagnostic.value = null;
+  const controller = new AbortController();
+  activeSync = controller;
+  canStop.value = true;
+  syncing.value = "正在验证仓库…";
+  return {
+    signal: controller.signal,
+    report(step) {
+      if (controller.signal.aborted) return;
+      syncing.value = step.includes("重新验证")
+        ? step
+        : step === "创建分支"
+          ? "正在初始化仓库…"
+          : step.includes("分支")
+            ? "正在检查分支…"
+            : step.includes("上传")
+              ? "正在初始化仓库…"
+              : step === "验证仓库"
+                ? "正在验证仓库…"
+                : "正在核对仓库…";
+    },
+  };
+}
+function endBinding() {
+  activeSync = null;
+  canStop.value = false;
+  syncing.value = "";
+}
 async function connect(test = false) {
   if (syncing.value) return;
-  let run = false;
-  syncing.value = "检查连接";
+  const task = bindingTask();
+  let run = false,
+    first = false;
   try {
     let value = draft.value.trim() || token.value;
     if (!value && vault.value && pass.value)
@@ -2107,7 +2162,8 @@ async function connect(test = false) {
       throw Error("本地密码至少 10 个字符");
     const address = config.value.url,
       requested = config.value.branch;
-    const info = await probe(address, requested, value, !bound.value);
+    const info = await probe(address, requested, value, !bound.value, task);
+    task.signal.throwIfAborted();
     if (address !== config.value.url || requested !== config.value.branch)
       return;
     if (info.choices) {
@@ -2123,40 +2179,30 @@ async function connect(test = false) {
     }
     if (!bound.value) {
       if (page.value !== 4 || !settingsOpen.value) return;
-      confirmation.value = info;
-      return;
+      if (info.public) {
+        confirmation.value = { info, value };
+        return;
+      }
+      await finishBinding(info, value, task);
+      first = true;
+    } else {
+      if (info.identity !== bound.value.identity)
+        throw Error("仓库身份发生变化，请重新绑定");
+      if (info.public && !bound.value.public) {
+        blocked = true;
+        syncStatus.value = "仓库已公开";
+        throw Error("仓库已变为公共，已暂停同步。请恢复私有或重新绑定。");
+      }
+      await storeBinding(info, value);
+      run = true;
     }
-    if (info.identity !== bound.value.identity)
-      throw Error("仓库身份发生变化，请重新绑定");
-    if (info.public && !bound.value.public) {
-      blocked = true;
-      syncStatus.value = "仓库已公开";
-      throw Error("仓库已变为公共，已暂停同步。请恢复私有或重新绑定。");
-    }
-    if (!(await acceptOverwrite(info))) return;
-    await storeBinding(info, value);
-    run = true;
   } catch (e) {
-    message(e.message);
+    message(task.signal.aborted ? "已停止绑定操作" : reportFailure(e));
   } finally {
-    syncing.value = "";
+    endBinding();
   }
-  if (run) await sync();
-}
-async function acceptOverwrite(info) {
-  if (
-    info.public ||
-    !boardEnabled.value ||
-    (await (await db).get("settings", "overwrite-confirmed"))
-  )
-    return true;
-  return confirm(
-    "新版学习看板将整份覆盖 " +
-      info.repo +
-      " 的 " +
-      info.branch +
-      " 分支 README.md。确认启用？取消后请关闭看板再连接。",
-  );
+  if (first) await completeBinding();
+  else if (run) await sync();
 }
 async function storeBinding(info, value) {
   const mode = authMode.value;
@@ -2187,25 +2233,30 @@ async function storeBinding(info, value) {
   channel.postMessage("access");
   syncStatus.value = "已授权";
 }
+async function finishBinding(info, value, task) {
+  const checked = await lock(async () => {
+    if (await (await db).get("settings", "space"))
+      throw Error("本地已绑定，请刷新页面");
+    return initializeBinding({ ...info }, value, task);
+  }, task.signal);
+  task.signal.throwIfAborted();
+  canStop.value = false;
+  activeSync = null;
+  syncing.value = "正在保存绑定…";
+  await storeBinding({ ...checked }, value);
+}
 async function bind() {
   if (syncing.value || !confirmation.value) return;
-  const info = confirmation.value;
+  const { info, value } = confirmation.value;
   confirmation.value = null;
-  syncing.value = "正在绑定";
+  const task = bindingTask();
   try {
-    const value = draft.value.trim();
-    syncing.value = info.create ? "正在初始化仓库" : "正在核对仓库";
-    const checked = await lock(async () => {
-      if (await (await db).get("settings", "space"))
-        throw Error("本地已绑定，请刷新页面");
-      return initializeBinding({ ...info }, value);
-    });
-    await storeBinding({ ...checked }, value);
+    await finishBinding(info, value, task);
   } catch (e) {
-    message(e.message);
+    message(task.signal.aborted ? "已停止绑定操作" : reportFailure(e));
     return;
   } finally {
-    syncing.value = "";
+    endBinding();
   }
   await completeBinding();
 }
@@ -2264,10 +2315,6 @@ async function changeRemember(e) {
     );
   } else if (token.value && !usePassword.value) {
     try {
-      if (!(await acceptOverwrite(bound.value))) {
-        remember.value = false;
-        return;
-      }
       await storeBinding({ ...bound.value }, token.value);
       message("访问令牌已加密保存");
     } catch (e) {
@@ -2286,21 +2333,11 @@ async function changeAuto(e) {
   }
 }
 async function setBoard(e) {
-  if (
-    e.target.checked &&
-    bound.value &&
-    !confirm("启用后将整份覆盖绑定分支的 README.md，确认启用？")
-  ) {
-    e.target.checked = false;
-    return;
-  }
   boardEnabled.value = e.target.checked;
   if (!boardEnabled.value) background?.abort();
   if (!bound.value) return;
   const d = await db;
   await d.put("settings", boardEnabled.value, "board-enabled");
-  if (bound.value && boardEnabled.value)
-    await d.put("settings", true, "overwrite-confirmed");
 }
 let retryAt = 0;
 async function sync(manual = true, force = false) {
@@ -2321,14 +2358,10 @@ async function sync(manual = true, force = false) {
   }
   if (
     force &&
-    !boardEnabled.value &&
+    bound.value.public &&
     !confirm("本次将整份覆盖仓库 README.md，确认继续？")
   )
     return;
-  if (!(await acceptOverwrite(bound.value))) {
-    boardEnabled.value = false;
-    await (await db).put("settings", false, "board-enabled");
-  }
   if (syncing.value) return;
   paused.value = false;
   clearTimeout(uploadTimer);
@@ -2362,7 +2395,7 @@ async function sync(manual = true, force = false) {
       const d = await db;
       if ((await d.get("settings", "space")) !== b.identity)
         throw Error("绑定已变更，请重新打开网页");
-      if (opts.board) await d.put("settings", true, "overwrite-confirmed");
+
       const recent = await d.get("settings", "last-success");
       if (
         !manual &&
@@ -2409,7 +2442,7 @@ async function sync(manual = true, force = false) {
           },
           () => {
             if (background === controller)
-              stats.value = { ...result, boardStatus: "看板待重试" };
+              stats.value = { ...result, boardStatus: "仓库首页更新待重试" };
           },
         )
         .finally(() => {
@@ -2418,6 +2451,7 @@ async function sync(manual = true, force = false) {
             boardBusy.value = false;
           }
         });
+    diagnostic.value = null;
     lastSync.value = Date.now();
     await (await db).put("settings", lastSync.value, "last-success");
     channel.postMessage({ synced: lastSync.value, space: b.identity });
@@ -2442,16 +2476,18 @@ async function sync(manual = true, force = false) {
       message("已停止同步，进度保存在本地。点击云朵继续");
       return false;
     }
-    conflict.value = e.message;
+    conflict.value = reportFailure(e);
     blocked =
-      [401, 403, 404].includes(e.status) ||
+      [401, 403, 404].includes(e.status || e.probeStatus) ||
       /公开|身份|已变更|已删除|分支不存在|回退|校验失败|索引已消失/.test(
         e.message,
       );
-    syncStatus.value =
-      e.status === 401 ? "令牌失效" : blocked ? "同步暂停" : "同步失败";
-    if (e.status === 401) {
-      token.value = "";
+    syncStatus.value = e.authRejected
+      ? "授权验证失败"
+      : blocked
+        ? "同步暂停"
+        : "同步失败";
+    if (e.authRejected) {
       editing.value = true;
     }
     if (!blocked && config.value.auto) {
@@ -2465,7 +2501,7 @@ async function sync(manual = true, force = false) {
         sync(false);
       }, delay);
     }
-    if (manual || blocked) message(e.message);
+    if (manual || blocked) message(conflict.value);
   } finally {
     activeSync = null;
     canStop.value = false;
@@ -2884,6 +2920,7 @@ watch(frame, async (key) => {
           :bound="bound"
           :token="token"
           :auto="config.auto"
+          :board-enabled="boardEnabled"
           :pending="pending"
           :count="catalog.length"
           :save="transferBinding"
@@ -2896,8 +2933,7 @@ watch(frame, async (key) => {
       <BindDialog
         v-if="confirmation"
         :pending="pending"
-        :info="confirmation"
-        :board="boardEnabled"
+        :info="confirmation.info"
         :count="catalog.length"
         @accept="bind"
         @cancel="confirmation = null"
@@ -3781,6 +3817,20 @@ watch(frame, async (key) => {
               @toggle="openSettings"
               @transfer="showSheet('transfer')"
             >
+              <details class="manage" v-if="diagnostic">
+                <summary>查看错误详情</summary>
+                <p>{{ diagnostic.reason }}</p>
+                <small
+                  >{{ diagnostic.platform }} · {{ diagnostic.step }}
+                  <template v-if="diagnostic.status">
+                    · HTTP {{ diagnostic.status }}</template
+                  >
+                  · 授权复核 {{ diagnostic.retries }} 次
+                  <template v-if="diagnostic.ms != null">
+                    · {{ diagnostic.ms }} ms</template
+                  ></small
+                >
+              </details>
               <button v-if="canStop" class="outline" @click="stopSync">
                 停止同步
               </button>
@@ -3796,7 +3846,7 @@ watch(frame, async (key) => {
                 class="outline"
                 @click="background?.abort()"
               >
-                停止看板更新
+                停止更新仓库首页
               </button>
               <Transition name="fold"
                 ><div v-if="settingsOpen" class="sync-body">
@@ -3866,6 +3916,22 @@ watch(frame, async (key) => {
                         @change="changeAuto"
                       />自动同步</label
                     >
+                    <template v-if="!bound">
+                      <label class="auto-switch option-switch"
+                        ><input
+                          type="checkbox"
+                          :checked="boardEnabled"
+                          @change="setBoard"
+                        />在仓库首页展示学习进度</label
+                      >
+                      <small
+                        >{{
+                          boardEnabled
+                            ? "私有仓库将整份覆盖绑定分支的 README.md。"
+                            : ""
+                        }}绑定后会合并并同步本机与仓库数据。</small
+                      >
+                    </template>
                     <SelectMenu
                       v-if="branchChoices.length && !bound"
                       title="同步分支"
@@ -3905,15 +3971,6 @@ watch(frame, async (key) => {
                           @keyup.enter="connect()"
                         />
                       </div>
-                      <template v-if="!bound">
-                        <label class="auto-switch option-switch"
-                          ><input
-                            type="checkbox"
-                            :checked="boardEnabled"
-                            @change="setBoard"
-                          />自动更新学习看板</label
-                        >
-                      </template>
                     </details>
                     <p v-if="inspection && bound && testResult">
                       可读取 {{ inspection.repo }} · {{ inspection.branch }} ·
@@ -3984,12 +4041,12 @@ watch(frame, async (key) => {
                       {{ stats.retries || 0 }} 次
                     </p>
                     <p v-if="stats">
-                      含看板共 {{ stats.requests }} 次 · 上传 {{ stats.sent }} B
-                      · 下载 {{ stats.received }} B
+                      含首页更新共 {{ stats.requests }} 次 · 上传
+                      {{ stats.sent }} B · 下载 {{ stats.received }} B
                     </p>
                   </details>
                   <details class="manage board-settings" v-if="bound">
-                    <summary>个人仓库学习看板</summary>
+                    <summary>仓库首页展示</summary>
                     <label
                       ><input
                         type="checkbox"
@@ -3997,13 +4054,13 @@ watch(frame, async (key) => {
                         :disabled="!!syncing || bound?.public"
                         @change="setBoard"
                       />
-                      自动更新学习看板</label
+                      在仓库首页展示学习进度</label
                     >
                     <p>
                       {{
                         bound?.public
                           ? "公共仓库仅允许手动确认后生成。"
-                          : "展示题库名、章节和学习统计，更新会整份覆盖此分支的 README.md。关闭后不会删除已有看板。"
+                          : "展示题库名、章节和学习统计，更新会整份覆盖此分支的 README.md。关闭后不会删除已有的首页内容。"
                       }}
                     </p>
                     <small v-if="boardTime"
@@ -4017,7 +4074,7 @@ watch(frame, async (key) => {
                         :disabled="!!syncing || !token"
                         @click="sync(true, true)"
                       >
-                        立即更新看板
+                        立即更新仓库首页
                       </button>
                       <a
                         v-if="bound"

@@ -1,7 +1,11 @@
 import { coverage } from "../practice.js";
 import { summary, isDue } from "../memory.js";
 const rate = (n, d) => (d ? coverage(n, d).toFixed(1) + "%" : "—");
-const date = (t) => new Date(t).toISOString().slice(0, 16).replace("T", " ");
+const beijingTime = (t) =>
+  new Date(Number(t) + 8 * 3600000)
+    .toISOString()
+    .slice(0, 16)
+    .replace("T", " ");
 const label = (s) =>
   Array.from(String(s).replace(/\s+/g, " "))
     .slice(0, 42)
@@ -10,12 +14,12 @@ const label = (s) =>
 export function mergeReadme(old, body, now) {
   const text =
     "# Praxis · 个人学习档案\n\n最近更新 " +
-    date(now) +
-    " UTC\n\n" +
+    beijingTime(now) +
+    " 北京时间\n\n" +
     body +
     "\n";
   const strip = (s) =>
-    s.replace(/^最近更新 \d{4}-\d\d-\d\d \d\d:\d\d UTC$/m, "");
+    s.replace(/^最近更新 \d{4}-\d\d-\d\d \d\d:\d\d 北京时间$/m, "");
   return strip(old) === strip(text) ? old : text;
 }
 export function bankReport(s, qs, day) {
@@ -143,7 +147,7 @@ export function renderBoard(banks, day, storage) {
     [Array.from({ length: 6 }, (_, i) => sum((b) => b.levels[i]))],
   );
   const days = [0, 1, 2, 3, 4, 5, 6],
-    ymd = (d) => date(d * 86400000).slice(0, 10);
+    ymd = (d) => new Date(d * 86400000).toISOString().slice(0, 10);
   table(
     "今日及最近七天学习",
     ["日期", "新题", "复习", "巩固", "合计"],
@@ -161,12 +165,12 @@ export function renderBoard(banks, day, storage) {
   );
   table(
     "最近模拟考试",
-    ["时间（UTC）", "题库", "题量", "客观题正确率"],
+    ["时间（北京时间）", "题库", "题量", "客观题正确率"],
     exams
       .sort((a, b) => b.e.time - a.e.time)
       .slice(0, 10)
       .map(({ name, e }) => [
-        date(e.time),
+        beijingTime(e.time),
         name,
         e.total,
         rate(e.hits, e.count - (e.subjective || 0)),
@@ -200,7 +204,7 @@ export function renderBoard(banks, day, storage) {
     "",
     "同步索引位于 [praxis-v3/manifest.json](./praxis-v3/manifest.json)，题库及记录保存在 praxis-v3/objects/。请勿手动修改或删除。",
     "",
-    "更换设备时，在「我的 → 云端同步」填写本仓库地址与访问令牌，在高级设置中核对分支，点「绑定并同步」并确认同步。请使用私有仓库，定期导出备份，不要把令牌写入文件。",
+    "更换设备时，在「我的 → 云端同步」填写本仓库地址与访问令牌，在高级设置中核对分支，点「绑定并同步」。请使用私有仓库，定期导出备份，不要把令牌写入文件。",
     "",
     "本文件由 Praxis 自动生成，更新时将整份覆盖。",
   );

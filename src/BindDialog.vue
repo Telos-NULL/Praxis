@@ -1,6 +1,6 @@
 <script setup>
 import { onMounted, ref } from "vue";
-defineProps(["info", "board", "count", "pending"]);
+defineProps(["info", "count", "pending"]);
 defineEmits(["accept", "cancel"]);
 const dialog = ref(),
   risk = ref(false);
@@ -29,13 +29,6 @@ onMounted(() => dialog.value.showModal());
       本机 {{ count }} 个题库与云端记录将合并并同步。<span v-if="pending"
         >待上传 {{ pending }} 条。</span
       >
-    </p>
-    <p v-if="board && !info.public" :class="{ bad: info.hasReadme }">
-      {{
-        info.hasReadme
-          ? "原有 README.md 将被整份替换为学习看板。"
-          : "将自动生成学习看板（README.md）。"
-      }}
     </p>
     <label v-if="info.public" class="bad"
       ><input

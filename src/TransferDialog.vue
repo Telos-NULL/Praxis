@@ -5,6 +5,7 @@ import { createTransfer, readTransfer } from "./transfer.js";
 import { probe } from "./sync/session.js";
 const props = defineProps([
   "bound",
+  "boardEnabled",
   "token",
   "auto",
   "pending",
@@ -25,22 +26,25 @@ const generating = ref(!!props.bound && !!props.token),
   remember = ref(true),
   auto = ref(true),
   local = ref(""),
-  board = ref(false),
+  board = ref(true),
   risk = ref(false);
 const different = computed(
   () =>
     props.bound && info.value && props.bound.identity !== info.value.identity,
 );
+const controller = new AbortController();
 let credentials,
   disposed = false;
 function reset(mode) {
   generating.value = mode;
   password.value = repeat.value = code.value = error.value = local.value = "";
   info.value = credentials = null;
-  copied.value = show.value = risk.value = board.value = false;
+  copied.value = show.value = risk.value = false;
+  board.value = true;
 }
 onBeforeUnmount(() => {
   disposed = true;
+  controller.abort();
   reset(false);
 });
 async function verify() {
@@ -54,7 +58,9 @@ async function verify() {
       if (password.value !== repeat.value) throw Error("两次密码不一致");
       const b = props.bound,
         t = props.token;
-      const checked = await probe(b.repo, b.branch, t);
+      const checked = await probe(b.repo, b.branch, t, false, {
+        signal: controller.signal,
+      });
       if (disposed) return;
       if (
         checked.identity !== b.identity ||
@@ -76,13 +82,20 @@ async function verify() {
     } else {
       const data = await readTransfer(code.value, password.value);
       if (disposed) return;
-      const checked = await probe(data.repo, data.branch, data.token);
+      const checked = await probe(data.repo, data.branch, data.token, false, {
+        signal: controller.signal,
+      });
       if (disposed) return;
       if (checked.identity !== data.identity || checked.public !== data.public)
         throw Error("仓库身份、分支或可见性不匹配");
       credentials = data;
       info.value = checked;
       auto.value = data.auto;
+      board.value =
+        !checked.public &&
+        (props.bound?.identity === checked.identity
+          ? props.boardEnabled
+          : true);
       code.value = password.value = "";
     }
   } catch (e) {
@@ -238,8 +251,10 @@ async function copy() {
       />
       <label><input type="checkbox" v-model="auto" />自动同步</label>
       <label v-if="!info.public"
-        ><input type="checkbox" v-model="board" />自动更新看板（整份覆盖
-        README.md）</label
+        ><input
+          type="checkbox"
+          v-model="board"
+        />在仓库首页展示学习进度（整份覆盖 README.md）</label
       >
       <label v-else class="bad"
         ><input

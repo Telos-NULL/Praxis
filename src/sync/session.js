@@ -3,10 +3,10 @@ import { seal, unlock } from "../vault.js";
 import { database, spaceName } from "../data.js";
 export const lock = (fn, signal) =>
   navigator.locks.request(spaceName + "-sync", { signal }, fn);
-export async function probe(url, branch, token, discover = false) {
+export async function probe(url, branch, token, discover = false, task = {}) {
   const platform = detect(url);
   if (!platform) throw Error("请填写 Gitee 或 GitHub 仓库的完整 HTTPS 地址");
-  const api = client(platform, url, token, branch);
+  const api = client(platform, url, token, branch, task);
   const info = await api.check(discover);
   if (platform === "github" && info.repo.toLowerCase() === "telos-null/praxis")
     throw Error("不能绑定 Praxis 网页源码仓库");
@@ -52,9 +52,9 @@ export async function probe(url, branch, token, discover = false) {
     readmeSha: readme?.sha,
   };
 }
-export async function initializeBinding(info, token) {
+export async function initializeBinding(info, token, task = {}) {
   const verify = async () => {
-    const current = await probe(info.repo, info.branch, token, true);
+    const current = await probe(info.repo, info.branch, token, true, task);
     if (
       current.identity !== info.identity ||
       current.public !== info.public ||
@@ -65,15 +65,34 @@ export async function initializeBinding(info, token) {
     )
       throw Error("仓库状态已变化，请重新确认绑定");
   };
-  await verify();
+  if (info.create || info.public) await verify();
   if (!info.create) return info;
-  const api = client(detect(info.repo), info.repo, token, info.branch);
+  const api = client(detect(info.repo), info.repo, token, info.branch, {
+    ...task,
+    expectedRepo: { id: info.identity.split("/")[1], private: !info.public },
+  });
   try {
     await api.initialize(info.source, info.branch);
   } catch (e) {
-    throw Error("初始化未完成，请重新绑定以检查分支。" + e.message);
+    task.signal?.throwIfAborted();
+    if (e.status === 401 && !e.authRejected && info.source) {
+      const current = await probe(info.repo, info.branch, token, true, task);
+      if (
+        current.create &&
+        current.identity === info.identity &&
+        current.public === info.public &&
+        current.source === info.source &&
+        current.readmeSha === info.readmeSha
+      ) {
+        await api.initialize(info.source, info.branch);
+      } else if (current.create) throw Error("仓库状态已变化，请重新绑定");
+    } else {
+      if (e.name === "TimeoutError") throw e;
+      e.message = "初始化未完成，请检查分支和写入权限。" + e.message;
+      throw e;
+    }
   }
-  const result = await probe(info.repo, info.branch, token);
+  const result = await probe(info.repo, info.branch, token, false, task);
   if (
     result.identity !== info.identity ||
     result.public !== info.public ||
@@ -115,7 +134,6 @@ export async function authorize(
   store.put(info, "bound");
   store.put({ url: info.repo, branch: info.branch, auto }, "config");
   store.put(board, "board-enabled");
-  store.put(true, "overwrite-confirmed");
   if (secrets.key) store.put(secrets.key, "device-key");
   else store.delete("device-key");
   if (secrets.vault) store.put(secrets.vault, "vault");
