@@ -4045,11 +4045,17 @@ watch(frame, async (key) => {
                     >
                     <p v-if="stats">
                       数据同步 {{ stats.elapsedMs }} ms · 请求
-                      {{ stats.dataRequests }} 次 · 峰值批量
+                      {{ stats.dataRequests }} 次 · 峰值并发
                       {{ stats.parallel || 0 }} · 重试
                       {{ stats.retries || 0 }} 次
                     </p>
                     <p v-if="stats">
+                      复用 {{ stats.hits || 0 }} 个资源 · 批量提交
+                      {{ stats.batched || 0 }} 个文件 <br /><template
+                        v-for="(ms, name) in stats.phases"
+                        :key="name"
+                        >{{ name }} {{ ms }} ms<br
+                      /></template>
                       含首页更新共 {{ stats.requests }} 次 · 上传
                       {{ stats.sent }} B · 下载 {{ stats.received }} B
                     </p>

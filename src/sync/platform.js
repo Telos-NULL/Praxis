@@ -45,7 +45,9 @@ export function client(platform, input, token, branch = "", task = {}) {
     "/repos/" +
     repo;
 
-  let head;
+  let head,
+    treeBase,
+    disableBatch = false;
   const stats = task.stats;
   const policy = transport(gitee, task);
   // Coalesce concurrent challenges. Never replay a write without checking its result.
@@ -131,6 +133,7 @@ export function client(platform, input, token, branch = "", task = {}) {
   ) {
     task.signal?.throwIfAborted();
     const writing = method !== "GET";
+    const payload = body ? JSON.stringify(body) : undefined;
     const step =
       writing && (suffix === "/branches" || suffix === "/git/refs")
         ? "创建分支"
@@ -164,7 +167,7 @@ export function client(platform, input, token, branch = "", task = {}) {
       task.report?.(step, method);
       if (stats) {
         stats.requests++;
-        if (body) stats.sent += bytes(JSON.stringify(body));
+        if (body) stats.sent += bytes(payload);
       }
       const network = (e) => {
         task.signal?.throwIfAborted();
@@ -191,7 +194,7 @@ export function client(platform, input, token, branch = "", task = {}) {
               : "application/vnd.github+json",
           ...(writing ? { "Content-Type": "application/json" } : {}),
         },
-        body: body ? JSON.stringify(body) : undefined,
+        body: payload,
       }).catch(network);
       if (!res.ok)
         throw Object.assign(
@@ -294,6 +297,7 @@ export function client(platform, input, token, branch = "", task = {}) {
         if (branchInfo?.error) throw branchInfo.error;
         if (/^[a-f0-9]{40,64}$/i.test(branchInfo?.commit?.sha))
           head = branchInfo.commit.sha;
+        treeBase = branchInfo.commit?.commit?.tree?.sha;
         return { ...result, branch, head };
       } catch (e) {
         if (![404, 409].includes(e.status)) throw e;
@@ -394,7 +398,80 @@ export function client(platform, input, token, branch = "", task = {}) {
       file,
     );
     if (!result.content?.sha) throw Error("未收到文件版本号，请重新检查远端");
+    head = undefined;
     return result.content.sha;
+  }
+  // Only content-addressed files may be grouped. The manifest keeps its own SHA guard.
+  async function batch(entries) {
+    if (gitee || disableBatch || !head || entries.length < 5) return false;
+    const sha = (x) => /^[0-9a-f]{40}$/i.test(x);
+    const paths = new Set();
+    for (const { file } of entries) {
+      if (
+        !/^praxis-v3\/(objects\/[a-f0-9]{2}\/[a-f0-9]{64}\.gz|media\/[a-f0-9]{2}\/[a-f0-9]{64}-\d+)\.txt$/.test(
+          file,
+        ) ||
+        paths.has(file)
+      )
+        throw Error("批量上传路径异常");
+      paths.add(file);
+    }
+    try {
+      if (!sha(treeBase))
+        treeBase = (await request("/git/commits/" + head)).tree?.sha;
+      if (!sha(treeBase)) {
+        disableBatch = true;
+        return false;
+      }
+      const tree = await request(
+        "/git/trees",
+        "POST",
+        {
+          base_tree: treeBase,
+          tree: entries.map(({ file, text }) => ({
+            path: file,
+            mode: "100644",
+            type: "blob",
+            content: text,
+          })),
+        },
+        false,
+        "题库分片",
+      );
+      if (!sha(tree.sha)) throw Error("未收到文件树版本号");
+      const commit = await request(
+        "/git/commits",
+        "POST",
+        {
+          message: "批量保存 Praxis 题库资源",
+          tree: tree.sha,
+          parents: [head],
+        },
+        false,
+        "题库资源",
+      );
+      if (!sha(commit.sha)) throw Error("未收到提交版本号");
+      const updated = await request(
+        "/git/refs/heads/" +
+          branch.split("/").map(encodeURIComponent).join("/"),
+        "PATCH",
+        { sha: commit.sha, force: false },
+        false,
+        "题库资源",
+      );
+      if (updated.object?.sha !== commit.sha)
+        throw Error("未确认分支版本，请重新同步");
+      head = commit.sha;
+      treeBase = tree.sha;
+      if (stats) stats.batched = (stats.batched || 0) + entries.length;
+      return true;
+    } catch (e) {
+      task.signal?.throwIfAborted();
+      if (e.retryAfter || ![404, 405, 409, 413, 422].includes(e.status))
+        throw e;
+      disableBatch = true;
+      return false;
+    }
   }
   async function initialize(source, target) {
     if (!source) {
@@ -420,6 +497,7 @@ export function client(platform, input, token, branch = "", task = {}) {
     }
   }
   return {
+    batch,
     parallel: policy.parallel,
     initialize,
     check,

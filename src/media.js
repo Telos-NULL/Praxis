@@ -1,3 +1,4 @@
+import { pool, pipeline } from "./sync/transport.js";
 import { openDB } from "idb";
 import { database, spaceName, loadParts } from "./data.js";
 import { ids, digest, imageBlob } from "./assets.js";
@@ -119,29 +120,20 @@ export async function localImage(h) {
   if (blob) await mark(h, {});
   return blob;
 }
-async function send(api, h, blob, signal) {
-  const step = 360000,
-    count = Math.ceil(blob.size / step);
-  for (let i = 0; i < count; i++) {
-    signal?.throwIfAborted();
-    const raw = new Uint8Array(
-      await blob.slice(i * step, (i + 1) * step).arrayBuffer(),
-    );
-    let s = "";
-    for (let j = 0; j < raw.length; j += 8192)
-      s += String.fromCharCode(...raw.subarray(j, j + 8192));
-    const text = count + "." + btoa(s),
-      file = path(h, i);
-    try {
-      await api.write(file, text, undefined, "保存 Praxis 题库图片");
-    } catch (e) {
-      if (
-        ![400, 409, 422].includes(e.status) ||
-        (await api.read(file))?.text !== text
-      )
-        throw e;
-    }
-  }
+const chunkSize = 360000;
+async function prepareChunk({ blob, h, i, count }) {
+  const raw = new Uint8Array(
+    await blob.slice(i * chunkSize, (i + 1) * chunkSize).arrayBuffer(),
+  );
+  let s = "";
+  for (let j = 0; j < raw.length; j += 8192)
+    s += String.fromCharCode(...raw.subarray(j, j + 8192));
+  return {
+    file: path(h, i),
+    text: count + "." + btoa(s),
+    h,
+    last: i === count - 1,
+  };
 }
 export const partsOf = (e) => [
   ...(e.parts || []),
@@ -157,34 +149,104 @@ export async function imageIds(events) {
       set.add(h);
   return [...set];
 }
-export async function uploadImages(api, space, events, signal) {
-  const d = await cache;
-  const db = await database,
+export async function uploadImages(api, space, events, signal, stats) {
+  const d = await cache,
+    db = await database,
     list = await imageIds(events);
+  if (!list.length) return;
+  const prefix = space + ":image/";
   const tx = db.transaction("settings");
-  const keys = await Promise.all(
-    list.map((h) => tx.store.getKey(space + ":image/" + h)),
-  );
-  for (const [index, h] of list.entries()) {
-    if (keys[index]) continue;
-    signal?.throwIfAborted();
-    if (!/^[a-f0-9]{64}$/.test(h)) throw Error("图片编号无效");
-    const m = await d.get("meta", key(h));
-    if (m?.remote === space) continue;
-    const blob = await localImage(h);
-    if (!blob) {
-      await fetchImage(api, h, signal);
-    } else await send(api, h, blob, signal);
-    await db.put("settings", true, space + ":image/" + h);
+  const keys = await Promise.all(list.map((h) => tx.store.getKey(prefix + h)));
+  const todo = list.filter((h, i) => !keys[i]);
+  stats.hits += list.length - todo.length;
+  async function complete(h) {
+    await db.put("settings", true, prefix + h);
     await mark(h, { remote: space });
   }
+  for (let start = 0; start < todo.length; start += 32) {
+    signal?.throwIfAborted();
+    const group = todo.slice(start, start + 32);
+    const read = d.transaction(["meta", "data"]);
+    const images = await Promise.all(
+      group.map(async (h) => {
+        if (!/^[a-f0-9]{64}$/.test(h)) throw Error("图片编号无效");
+        const [meta, blob] = await Promise.all([
+          read.objectStore("meta").get(key(h)),
+          read.objectStore("data").get(key(h)),
+        ]);
+        return { h, meta, blob };
+      }),
+    );
+    const chunks = [];
+    for (const { h, meta, blob } of images) {
+      if (meta?.remote === space) {
+        stats.hits++;
+        continue;
+      }
+      if (!blob) {
+        await fetchImage(api, h, signal);
+        await complete(h);
+        continue;
+      }
+      signal?.throwIfAborted();
+      if (!blob.size || (await digest(await blob.arrayBuffer())) !== h)
+        throw Error("本地图片校验失败，已停止上传");
+      const count = Math.ceil(blob.size / chunkSize);
+      for (let i = 0; i < count; i++) chunks.push({ blob, h, i, count });
+    }
+    await pipeline(
+      chunks,
+      8,
+      (items) => Promise.all(items.map(prepareChunk)),
+      async (entries) => {
+        const batched = await api.batch(entries);
+        for (const { file, text, h, last } of entries) {
+          signal?.throwIfAborted();
+          if (!batched) {
+            try {
+              await api.write(file, text, undefined, "保存 Praxis 题库图片");
+            } catch (e) {
+              if (
+                ![400, 409, 422].includes(e.status) ||
+                (await api.read(file))?.text !== text
+              )
+                throw e;
+            }
+          }
+          if (last) await complete(h);
+        }
+      },
+      signal,
+    );
+  }
 }
-async function fetchImage(api, h, signal) {
+// Share the read budget between pictures. Visible pictures precede background downloads.
+const foreground = [],
+  background = [];
+let reading = 0;
+function readChunk(api, file, priority) {
+  return new Promise((resolve, reject) => {
+    const run = async () => {
+      reading++;
+      try {
+        resolve(await api.read(file));
+      } catch (e) {
+        reject(e);
+      } finally {
+        reading--;
+        (foreground.shift() || background.shift())?.();
+      }
+    };
+    if (reading < 4) run();
+    else (priority ? foreground : background).push(run);
+  });
+}
+async function fetchImage(api, h, signal, priority = false) {
   const all = [];
   let count = 1;
-  for (let i = 0; i < count; i++) {
+  async function read(i) {
     signal?.throwIfAborted();
-    const file = await api.read(path(h, i));
+    const file = await readChunk(api, path(h, i), priority);
     if (!file) throw Error("远端图片不存在");
     const [n, body] = file.text.split(".");
     if (
@@ -196,12 +258,20 @@ async function fetchImage(api, h, signal) {
     )
       throw Error("图片分片无效");
     count = Number(n);
-    all.push(Uint8Array.from(atob(body), (c) => c.charCodeAt(0)));
+    all[i] = Uint8Array.from(atob(body), (c) => c.charCodeAt(0));
   }
+  await read(0);
+  await pool(
+    Array.from({ length: count - 1 }, (_, i) => i + 1),
+    () => Math.min(3, api.parallel()),
+    read,
+    signal,
+  );
   const raw = new Uint8Array(await new Blob(all).arrayBuffer());
   if ((await digest(raw)) !== h) throw Error("远端图片校验失败");
   return imageBlob(raw);
 }
+let verifying;
 let checked,
   expires = 0;
 async function remote(signal) {
@@ -211,7 +281,31 @@ async function remote(signal) {
   const provider = detect(repo);
   const api = client(provider, repo, cfg.token, branch, { signal });
   if (checked !== identity || Date.now() > expires) {
-    const info = await api.check();
+    let info;
+    if (signal) info = await api.check();
+    else {
+      if (
+        !verifying ||
+        verifying.identity !== identity ||
+        verifying.token !== cfg.token ||
+        verifying.repo !== repo ||
+        verifying.branch !== branch
+      ) {
+        const current = {
+          identity,
+          repo,
+          branch,
+          token: cfg.token,
+          promise: api.check(),
+        };
+        verifying = current;
+        current.promise.then(clear, clear);
+        function clear() {
+          if (verifying === current) verifying = null;
+        }
+      }
+      info = await verifying.promise;
+    }
     if (
       provider + "/" + info.repositoryId + "/" + info.branch !== identity ||
       (info.visibility !== "私有" && !cfg.bound.public)
@@ -225,7 +319,7 @@ async function remote(signal) {
   return { api, identity };
 }
 const inflight = new Map();
-export async function getImage(h, signal) {
+export async function getImage(h, signal, priority = true) {
   if (!/^[a-f0-9]{64}$/.test(h)) throw Error("无效图片引用");
   signal?.throwIfAborted();
   const blob = await localImage(h);
@@ -233,7 +327,7 @@ export async function getImage(h, signal) {
   if (!signal && inflight.has(h)) return inflight.get(h);
   const run = (async () => {
     const { api, identity } = await remote(signal);
-    const b = await fetchImage(api, h, signal);
+    const b = await fetchImage(api, h, signal, priority);
     await stage(h, b);
     await mark(h, { remote: identity, permanent: true });
     scheduleTrim();
@@ -249,7 +343,7 @@ export async function getImage(h, signal) {
 export async function collect(list, signal, progress, protect = false) {
   for (const [i, h] of list.entries()) {
     signal?.throwIfAborted();
-    await getImage(h, signal);
+    await getImage(h, signal, false);
     if (protect) await mark(h, { permanent: true, remote: null });
     progress?.(i + 1, list.length);
   }
@@ -336,7 +430,7 @@ export async function pinBank(bank, on, signal, progress) {
   if (on)
     for (const [i, h] of (bank.media || []).entries()) {
       signal.throwIfAborted();
-      await getImage(h, signal);
+      await getImage(h, signal, false);
       const tx = d.transaction("meta", "readwrite"),
         id = key(h),
         m = await tx.store.get(id);

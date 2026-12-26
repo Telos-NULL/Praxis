@@ -442,9 +442,14 @@ try {
   }
   files.set(manifest, file(JSON.stringify(remote)));
   stress = true;
+  const started = performance.now();
   await sync();
+  console.log(
+    "4096 events sync including UI (ms)",
+    Math.round(performance.now() - started),
+  );
   assert.ok(
-    peak >= 2 && peak <= (process.env.GITEE ? 3 : 6),
+    peak >= 2 && peak <= (process.env.GITEE ? 4 : 8),
     "peak reads " + peak,
   );
   const countStress = await p.evaluate(

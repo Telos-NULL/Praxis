@@ -1,3 +1,4 @@
+import { pool, pipeline } from "./transport.js";
 import { uploadImages, partsOf, imageIds } from "../media.js";
 import { client, detect } from "./platform.js";
 import {
@@ -11,8 +12,8 @@ import { dayKey } from "../memory.js";
 import { bankReport, renderBoard, publishBoard } from "./board.js";
 const root = "praxis-v3/manifest.json",
   path = (h) => "praxis-v3/objects/" + h.slice(0, 2) + "/" + h + ".gz.txt";
-async function pack(rows) {
-  const stream = new Blob([JSON.stringify(rows)])
+async function pack(raw) {
+  const stream = new Blob([raw])
     .stream()
     .pipeThrough(new CompressionStream("gzip"));
   const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
@@ -36,6 +37,7 @@ export async function sync(
     token,
     allowPublic,
     expected,
+    transport,
     board = true,
     manual = false,
     force = false,
@@ -49,8 +51,22 @@ export async function sync(
   const db = await database,
     provider = detect(url),
     stats = { pulled: 0, requests: 0, sent: 0, received: 0 };
-  const api = client(provider, url, token, branch, { stats, report, signal });
+  const api = client(provider, url, token, branch, {
+    stats,
+    report,
+    signal,
+    transport,
+  });
+  const phases = (stats.phases = {});
+  let last = started;
+  function phase(name) {
+    const now = performance.now();
+    phases[name] = (phases[name] || 0) + Math.round(now - last);
+    last = now;
+  }
+  stats.hits = 0;
   const info = await api.check();
+  phase("仓库检查");
   if (provider === "github" && info.repo.toLowerCase() === "telos-null/praxis")
     throw Error("请使用独立的数据仓库，不能绑定网页源码仓库");
   stats.public = info.visibility !== "私有";
@@ -65,38 +81,48 @@ export async function sync(
     (await db.get("settings", "space")) !== space
   )
     throw Error("仓库身份或分支已变更，已停止同步");
-  const size = async (h, text) => {
-    const bytes = Math.floor((text.replace(/=+$/, "").length * 3) / 4);
-    await db.put("settings", bytes, space + ":" + h);
-  };
+  const byteSize = (text) =>
+    Math.floor((text.replace(/=+$/, "").length * 3) / 4);
   const queue = await db.getAll("queue");
   const tipKey = space + ":tip",
     tip = await db.get("settings", tipKey);
-  async function batches(keys, fn) {
-    for (let i = 0; i < keys.length;) {
-      signal?.throwIfAborted();
-      const group = keys.slice(i, i + api.parallel());
-      stats.parallel = Math.max(stats.parallel || 0, group.length);
-      await Promise.all(group.map(fn));
-      i += group.length;
-    }
+  const batches = (keys, fn) => pool(keys, api.parallel, fn, signal, stats);
+  async function missing(keys, table, prefix = "") {
+    if (!keys.length) return [];
+    const tx = db.transaction(table);
+    const found = await Promise.all(
+      keys.map((h) => tx.store.getKey(prefix + h)),
+    );
+    const pending = keys.filter((h, i) => !found[i]);
+    stats.hits += keys.length - pending.length;
+    return pending;
   }
   async function download(h, table) {
     if (!/^[a-f0-9]{64}$/.test(h)) throw Error("分片标识错误");
     const key = table === "blocks" ? "pending/" + h : h;
-    if (await db.getKey(table, key)) return;
+    if (table === "blocks" && (await db.getKey(table, key))) {
+      stats.hits++;
+      return db.get(table, key);
+    }
     const f = await api.read(path(h));
     if (!f) throw Error("远端分片缺失，已停止同步");
     const rows = await unpack(f.text, h);
     signal?.throwIfAborted();
-    await size(h, f.text);
-    await db.put(table, rows, key);
+    const tx = db.transaction([table, "settings"], "readwrite");
+    tx.objectStore(table).put(rows, key);
+    tx.objectStore("settings").put(byteSize(f.text), space + ":" + h);
+    await tx.done;
+    return rows;
   }
   async function upload(h, rows) {
     signal?.throwIfAborted();
     const key = space + ":" + h;
     if (await db.getKey("settings", key)) return;
-    const text = await pack(rows);
+    const text = await pack(JSON.stringify(rows));
+    await sendPart(h, text);
+  }
+  async function sendPart(h, text) {
+    signal?.throwIfAborted();
     if (text.length > 730000) throw Error("单个分片过大，请缩短超长题目");
     try {
       await api.write(path(h), text, undefined, "保存 Praxis 数据块");
@@ -106,7 +132,7 @@ export async function sync(
       if (!existing) throw e;
       await unpack(existing.text, h);
     }
-    await size(h, text);
+    await db.put("settings", byteSize(text), space + ":" + h);
   }
   for (let attempt = 0; attempt < 3; attempt++) {
     const prev = await db.get("settings", "head");
@@ -120,6 +146,7 @@ export async function sync(
     const f = unchanged ? null : await api.read(root);
     let revision = unchanged || f?.sha;
     let index = prev;
+    phase("索引检查");
     if (!unchanged) {
       if (!f && prev) throw Error("远端索引已消失，暂停写入");
       index = f ? JSON.parse(f.text) : { schema: 3, blocks: [] };
@@ -151,10 +178,8 @@ export async function sync(
       const pendingIds = new Set(queue.map((e) => e.id));
       const references = new Map(),
         parts = new Set();
-      await batches(incoming, async (h) => {
-        if (await db.getKey("blocks", h)) return;
-        await download(h, "blocks");
-        const rows = await db.get("blocks", "pending/" + h);
+      await batches(await missing(incoming, "blocks"), async (h) => {
+        const rows = await download(h, "blocks");
         const refs = new Set();
         for (const row of rows) {
           if (row.mediaParts || row.media) imageEvents.push(row);
@@ -166,14 +191,47 @@ export async function sync(
         }
         references.set(h, [...refs]);
       });
-      await batches([...parts], (h) => download(h, "parts"));
+      await batches(await missing([...parts], "parts"), (h) =>
+        download(h, "parts"),
+      );
       const receivedMedia = await imageIds(imageEvents);
       const outgoing = queue.filter((e) => pendingIds.has(e.id));
-      await uploadImages(api, space, outgoing, signal);
-      for (const e of outgoing)
-        for (const h of partsOf(e))
-          if (!(await db.getKey("settings", space + ":" + h)))
-            await upload(h, await db.get("parts", h));
+      phase("增量下载与校验");
+      await uploadImages(api, space, outgoing, signal, stats);
+      phase("图片同步");
+      const pending = await missing(
+        [...new Set(outgoing.flatMap(partsOf))],
+        "settings",
+        space + ":",
+      );
+      await pipeline(
+        pending,
+        8,
+        async (keys) => {
+          const tx = db.transaction("parts");
+          return Promise.all(
+            keys.map(async (h) => {
+              const rows = await tx.store.get(h);
+              const raw = JSON.stringify(rows);
+              if (!rows || (await hash(raw)) !== h)
+                throw Error("本地分片缺失或损坏");
+              const text = await pack(raw);
+              if (text.length > 730000)
+                throw Error("单个分片过大，请缩短超长题目");
+              return { h, file: path(h), text };
+            }),
+          );
+        },
+        async (entries) => {
+          if (await api.batch(entries)) {
+            const tx = db.transaction("settings", "readwrite");
+            for (const { h, text } of entries)
+              tx.store.put(byteSize(text), space + ":" + h);
+            await tx.done;
+          } else for (const { h, text } of entries) await sendPart(h, text);
+        },
+        signal,
+      );
       const added = [];
       for (let i = 0; i < outgoing.length;) {
         const rows = [];
@@ -191,6 +249,7 @@ export async function sync(
           index.blocks.push(h);
         }
       }
+      phase("数据准备与上传");
       if (added.length || !f) {
         while (index.blocks.length >= 256) {
           const page = index.blocks.splice(0, 256),
@@ -212,6 +271,7 @@ export async function sync(
       }
 
       signal?.throwIfAborted();
+      phase("索引提交");
       const tx = db.transaction(
         ["queue", "settings", "blocks", "events"],
         "readwrite",
@@ -268,6 +328,7 @@ export async function sync(
         await tx.done.catch(() => {});
         throw e;
       }
+      phase("本地合并");
     } else stats.unchanged = true;
     stats.elapsedMs = Math.round(performance.now() - started);
     stats.dataRequests = stats.requests;
