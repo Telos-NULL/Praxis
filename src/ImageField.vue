@@ -41,7 +41,7 @@ async function add(files) {
   } finally {
     busy.value = false;
     emit("working", -1);
-    file.value.value = "";
+    if(file.value)file.value.value = "";
   }
 }
 function paste(e) {

@@ -1,6 +1,6 @@
 import { openDB } from "idb";
 import { database, spaceName, loadParts } from "./data.js";
-import { digest, imageBlob } from "./assets.js";
+import { ids, digest, imageBlob } from "./assets.js";
 import { detect, client } from "./sync/platform.js";
 const cache = openDB("praxis-images-v1", 1, {
   upgrade(db) {
@@ -36,8 +36,30 @@ export async function stage(h, blob, task) {
   tx.objectStore("data").put(blob, id);
   await tx.done;
 }
+// Derive protection from live drafts, including legacy drafts and shared images.
+async function draftImages() {
+  const db = await database,
+    hashes = new Set();
+  let cursor = await db
+    .transaction("settings")
+    .store.openCursor(IDBKeyRange.bound("editor/", "editor/\uffff"));
+  while (cursor) {
+    const { data, edit } = cursor.value;
+    for (const h of ids([
+      ...data.qs,
+      ...(data.trash || []),
+      ...(edit ? [edit] : []),
+    ]))
+      hashes.add(key(h));
+    for (const issue of data.issues || [])
+      if (issue[2]) hashes.add(key(issue[2]));
+    cursor = await cursor.continue();
+  }
+  return hashes;
+}
 export async function dropImport(task) {
   if (!task) return;
+  const drafts = await draftImages();
   const d = await cache;
   for (const item of await d.getAll("meta")) {
     if (item.task !== task || !item.id.startsWith(spaceName + "/")) continue;
@@ -47,7 +69,7 @@ export async function dropImport(task) {
       m?.task === task &&
       !m.remote &&
       !m.permanent &&
-      !m.draft &&
+      !drafts.has(item.id) &&
       !m.pins?.length
     ) {
       tx.objectStore("meta").delete(item.id);
@@ -266,19 +288,21 @@ export const activeImages = new Map();
 export const protectedMedia = new Set();
 export async function trim(manual = false, only = null) {
   const d = await cache,
-    s = await stats();
+    s = await stats(),
+    drafts = await draftImages();
   let used = s.used,
     freed = 0;
   for (const m of s.entries.sort((a, b) => a.time - b.time)) {
     if (only && !only.has(m.id)) continue;
     if (
+      !m.id.startsWith(spaceName + "/") ||
+      drafts.has(m.id) ||
       protectedMedia.has(m.id.split("/")[1]) ||
       activeImages.has(m.id.split("/")[1]) ||
       m.pins?.length
     )
       continue;
-    const orphan =
-      !m.permanent && !m.remote && !m.draft && Date.now() - m.time > 86400000;
+    const orphan = !m.permanent && !m.remote && Date.now() - m.time > 86400000;
     if (
       !orphan &&
       (!m.remote || (!manual && (s.used <= s.limit || used <= s.limit * 0.75)))

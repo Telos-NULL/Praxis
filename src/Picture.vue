@@ -1,18 +1,19 @@
 <script setup>
-import { ref, onMounted, onBeforeUnmount, inject } from "vue";
+import { ref, watch, inject } from "vue";
 import { activeImages, getImage } from "./media.js";
-const p = defineProps(["hash", "small"]),
+const p = defineProps({ hash: String, small: Boolean }),
   el = ref(),
   url = ref(""),
   failed = ref(false),
   zoom = inject("zoom", null);
 let observer,
-  disposed = false;
+  generation = 0;
 async function load() {
+  const token = ++generation;
   failed.value = false;
   try {
     const b = await getImage(p.hash);
-    if (disposed) return;
+    if (token !== generation) return;
     let img = b;
     if (p.small && b.size > 30000) {
       const bitmap = await createImageBitmap(b),
@@ -25,32 +26,39 @@ async function load() {
       bitmap.close();
       img = await c.convertToBlob({ type: "image/webp" });
     }
-    if (!disposed) url.value = URL.createObjectURL(img);
-  } catch {
-    failed.value = true;
+    if (token === generation) url.value = URL.createObjectURL(img);
+  } catch (e) {
+    if (token === generation) failed.value = e.message || "无法读取图片";
   }
 }
-onMounted(() => {
-  activeImages.set(p.hash, (activeImages.get(p.hash) || 0) + 1);
-  observer = new IntersectionObserver(
-    (entries) => {
-      if (entries.some((e) => e.isIntersecting)) {
-        observer.disconnect();
-        load();
-      }
-    },
-    { rootMargin: "250px" },
-  );
-  observer.observe(el.value);
-});
-onBeforeUnmount(() => {
-  disposed = true;
-  observer?.disconnect();
-  URL.revokeObjectURL(url.value);
-  const n = activeImages.get(p.hash) - 1;
-  if (n) activeImages.set(p.hash, n);
-  else activeImages.delete(p.hash);
-});
+watch(
+  () => el.value && p.hash,
+  (hash, _, cleanup) => {
+    if (!hash) return;
+    activeImages.set(hash, (activeImages.get(hash) || 0) + 1);
+    observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          observer.disconnect();
+          load();
+        }
+      },
+      { rootMargin: "250px" },
+    );
+    observer.observe(el.value);
+    cleanup(() => {
+      generation++;
+      observer.disconnect();
+      URL.revokeObjectURL(url.value);
+      url.value = "";
+      failed.value = false;
+      const count = activeImages.get(hash) - 1;
+      if (count) activeImages.set(hash, count);
+      else activeImages.delete(hash);
+    });
+  },
+  { flush: "post", immediate: false },
+);
 </script>
 <template>
   <span
@@ -62,7 +70,7 @@ onBeforeUnmount(() => {
     @keydown.enter.stop.prevent="failed ? load() : zoom?.(hash)"
     @click.stop.prevent="failed ? load() : zoom?.(hash)"
     ><img v-if="url" :src="url" alt="查看原图" /><small v-else>{{
-      failed ? "图片未加载，点击重试" : "加载图片…"
+      failed ? failed + "，点击重试" : "加载图片…"
     }}</small></span
   >
 </template>

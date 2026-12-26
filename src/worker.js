@@ -1,5 +1,5 @@
 import { stage, mark, localImage, partsOf, imageIds } from "./media.js";
-import { ids, packageBank, imageBlob } from "./assets.js";
+import { digest, ids, packageBank, imageBlob } from "./assets.js";
 import Zip from "./zip.js";
 import { duplicates, marking } from "./practice.js";
 import { parse, exportRows } from "./import.js";
@@ -16,10 +16,14 @@ import {
 async function run({ op, file, qs, meta, rows, config }) {
   if (op === "parse") {
     let n = 0;
-    const p = await parse(file, async (h, b) => {
+    if (file.size > 160e6) throw Error("文件超过 160 MB，请拆分导入");
+    const bytes = await file.arrayBuffer();
+    const fingerprint = await digest(bytes);
+    const p = await parse(bytes, async (h, b) => {
       await stage(h, b, config?.task);
       postMessage({ step: "读取图片 " + ++n });
     });
+    p.fingerprint = fingerprint;
     p.duplicates = duplicates(p.qs);
     return p;
   }

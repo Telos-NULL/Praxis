@@ -484,6 +484,9 @@ aside {
   :root[data-theme-fx]::view-transition-old(root),
   :root[data-theme-fx]::view-transition-new(root) {
     animation: none;
+    width: calc(100% + var(--theme-bleedX, 0px));
+    height: calc(100% + var(--theme-bleedY, 0px));
+    object-fit: fill;
     mix-blend-mode: normal;
   }
   :root[data-theme-fx="expand"]::view-transition-new(root),

@@ -46,6 +46,7 @@ import {
   protectedMedia,
   dropImport,
 } from "./media.js";
+import QuestionPreview from "./QuestionPreview.vue";
 import { correct } from "./import.js";
 import { kinds, ABC } from "./book.js";
 import BindDialog from "./BindDialog.vue";
@@ -726,6 +727,8 @@ function canLeave(r) {
 let renderId = 0;
 async function restorePage(r, reverse) {
   const id = ++renderId;
+  const wasEditor = !!editor.value,
+    wasPreview = !!preview.value;
   const old = page.value,
     wasPlaying = playing.value;
   if (modal && !r.modal) {
@@ -760,12 +763,24 @@ async function restorePage(r, reverse) {
   if (id !== renderId) return;
   const main = document.querySelector("main");
   if (
-    (old !== r.page || wasPlaying !== playing.value) &&
+    (old !== r.page ||
+      wasPlaying !== playing.value ||
+      wasEditor !== !!r.edit ||
+      wasPreview !== !!preview.value) &&
     prefs.themeAnimation &&
     !matchMedia("(prefers-reduced-motion: reduce)").matches
   ) {
     const x =
-      wasPlaying || playing.value || r.preview ? (reverse ? -14 : 14) : 0;
+      wasPlaying ||
+      playing.value ||
+      r.preview ||
+      wasPreview ||
+      wasEditor ||
+      r.edit
+        ? reverse
+          ? -14
+          : 14
+        : 0;
     main?.animate(
       [
         { opacity: 0.65, transform: "translateX(" + x + "px)" },
@@ -1010,13 +1025,13 @@ function manageBank(s = null, pre = false) {
       meta,
       issues: item?.issues || [],
       trash: s?.bank.trashParts ? await loadParts(s.bank.trashParts) : [],
-      key: pre ? "import-" + meta[0] + "-" + qs.length : s?.bank.id || "new",
+      key: pre ? "import-" + item.fingerprint : s?.bank.id || "new",
     };
     routes.move({ ...snapshot(), page: 1, edit: data.key, y: 0 });
     editor.value = data;
   });
 }
-async function applyEditor(data) {
+async function applyEditor(data, warnings) {
   const { meta, qs, bank: b, parent, source, trash } = data;
   meta[8] = "3";
   meta[9] = meta[9]?.trim() || "章节";
@@ -1029,7 +1044,7 @@ async function applyEditor(data) {
       mediaCount: ids(qs).length,
       issues: [],
       errors: [],
-      warnings: [],
+      warnings: [...(preview.value.fileWarnings || []), ...warnings],
       duplicates: duplicates(qs),
     };
     idx.value = 0;
@@ -1055,9 +1070,7 @@ async function saveBook(
   const trashParts = trash.length ? await job("save", { qs: trash }) : [];
   for (let i = 0; i < media.length; i += 64)
     await Promise.all(
-      media
-        .slice(i, i + 64)
-        .map((h) => mark(h, { permanent: true, draft: false })),
+      media.slice(i, i + 64).map((h) => mark(h, { permanent: true })),
     );
   const parts = await job("save", { qs });
   await insert([
@@ -3149,11 +3162,7 @@ watch(frame, async (key) => {
             </div>
           </section>
           <section>
-            <QuestionType :kind="sample.k" /> <small>{{ sample.c }}</small>
-            <h3><Rich :text="sample.t" /></h3>
-            <p v-for="(o, i) in sample.o">{{ ABC[i] }}　<Rich :text="o" /></p>
-            <b>答案　<Rich :text="sample.a" /><Rich :text="sample.ax" /></b>
-            <p><Rich :text="sample.x" /></p>
+            <QuestionPreview :q="sample" />
             <div class="row">
               <button :disabled="idx === 0" @click="idx--">上一题</button
               >{{ idx + 1 }} / {{ preview.qs.length

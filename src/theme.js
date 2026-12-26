@@ -157,6 +157,9 @@ export function useTheme() {
           : Math.min(100, Math.max(80, innerWidth * 0.07));
       if (!circle)
         root.style.setProperty("--theme-rect", rectMask(bottom - top, feather));
+      // Cover the last raster row/column when the viewport ends on a fractional device pixel.
+      const bleed = (size) =>
+        Number.isInteger(size * devicePixelRatio) ? 0 : 1 / devicePixelRatio;
       const limit = Math.ceil(
         Math.hypot(
           Math.max(left, innerWidth - right),
@@ -171,6 +174,8 @@ export function useTheme() {
         radius,
         limit,
         feather,
+        bleedX: bleed(innerWidth),
+        bleedY: bleed(innerHeight),
       }))
         root.style.setProperty("--theme-" + key, value + "px");
       root.style.setProperty("--theme-time", next ? "600ms" : "550ms");

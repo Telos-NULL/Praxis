@@ -2,7 +2,7 @@
 import Picture from "./Picture.vue";
 import { imagePattern, refs } from "./assets.js";
 import { provide, inject } from "vue";
-const p = defineProps(["text", "small"]);
+const p = defineProps({ text: String, small: Boolean });
 const zoom = inject("zoom", null);
 provide("zoom", (h) => zoom?.(h, refs(p.text)));
 </script>

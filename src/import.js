@@ -144,6 +144,11 @@ export async function parse(file, store) {
   const p = validate(meta, rows);
   for (const h of ids(p.qs))
     if (!available.has(h) && !media[h]) throw Error("缺失图片，请检查原文件");
+  p.fileWarnings = rows.flatMap((r, i) =>
+    r.formula
+      ? [[i + 2, "原文件含公式，请核对缓存值或粘贴为值后重新导入"]]
+      : [],
+  );
   p.errors.push(...issues);
   return { ...p, media, issues };
 }

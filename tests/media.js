@@ -123,14 +123,40 @@ try {
     await click("管理题目");
     await p.getByText("这是题目", { exact: true }).waitFor();
     if (process.env.SHOT)
+      await p.evaluate(() =>
+        Promise.all(
+          document.getAnimations().map((a) => a.finished.catch(() => {})),
+        ),
+      );
+    if (process.env.SHOT)
       await p.screenshot({ path: "test-results/editor" + width + ".png" });
     await click("编辑");
+    await p.evaluate(() => {
+      const decode = window.createImageBitmap;
+      window.createImageBitmap = async (...args) => {
+        await new Promise((resolve) => (window.resumeImage = resolve));
+        window.createImageBitmap = decode;
+        return decode(...args);
+      };
+    });
     await p
       .locator(".img-field input[type=file]")
       .first()
       .setInputFiles({ name: "t.png", mimeType: "image/png", buffer: png });
+    await p.waitForFunction(() => !!window.resumeImage);
+    assert.equal(
+      await p.locator(".bank-editor").evaluate((el) => el.inert),
+      true,
+    );
+    await p.keyboard.press("Control+s");
+    await p.evaluate(() => window.resumeImage());
     await p.locator(".picture img").first().waitFor();
+    assert.equal(
+      await p.locator(".bank-editor").evaluate((el) => el.inert),
+      false,
+    );
     await click("保存题目");
+    await click("保留进度");
     await click("保存题库");
     await p.locator(".bank-editor").waitFor({ state: "hidden" });
     await p.locator('input[accept=".xlsx,.praxis"]').setInputFiles({
@@ -139,6 +165,17 @@ try {
       buffer: Buffer.from(data),
     });
     await click("导入前编辑");
+    await click("专题管理");
+    await click("题目");
+    await click("添加题目");
+    await p.locator(".kind-choice").nth(2).click();
+    await click("正确");
+    await click("预览");
+    assert.match(
+      await p.locator(".preview-question aside").innerText(),
+      /参考答案\s*正确/,
+    );
+    await p.locator(".actions").getByText("取消").click();
     await click("专题管理");
     await p.getByText("第二组", { exact: true }).waitFor();
     await click("应用修改");
@@ -159,6 +196,106 @@ try {
     assert.ok(await p.evaluate(() => document.body.scrollWidth <= innerWidth));
     assert.deepEqual(errors, []);
     console.log(width, "editor, preview, pictures, zoom and cleanup ok");
+    await p.close();
+    p = await browser.newPage({ viewport: { width, height: 840 } });
+    p.setDefaultTimeout(6000);
+    p.on("pageerror", (e) => errors.push(e.message));
+    p.on("dialog", (d) => d.accept());
+    await p.goto(server.resolvedUrls.local[0]);
+    const other = Buffer.from(
+      await p.evaluate(() => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 3;
+        canvas.height = 2;
+        return canvas.toDataURL().split(",")[1];
+      }),
+      "base64",
+    );
+    const hash2 = await digest(other);
+    const many = [
+      {
+        ...qs[0],
+        a: "答案",
+        t: "开头" + tag(h) + "中间" + tag(h) + "结束",
+        x: tag(h).repeat(18),
+      },
+      { ...qs[1], t: "目标题" + tag(hash2), o: ["甲", "乙"], x: "", ax: "" },
+    ];
+    const bundle = await packageBank(Zip, meta, many, {
+      ...media,
+      [hash2]: new Blob([other], { type: "image/png" }),
+    });
+    async function openImport(file, name) {
+      await click("题库");
+      await p.locator('input[accept=".xlsx,.praxis"]').setInputFiles({
+        name,
+        mimeType: "application/octet-stream",
+        buffer: Buffer.from(file),
+      });
+      await click("导入前编辑");
+    }
+    await openImport(bundle, "图文.praxis");
+    await click("图片");
+    const thumb = p.locator(".bank-editor .picture img").first();
+    await thumb.waitFor();
+    assert.equal(
+      await thumb.evaluate((img) =>
+        img.parentElement.classList.contains("thumb"),
+      ),
+      true,
+    );
+    assert.ok(await p.evaluate(() => document.body.scrollWidth <= innerWidth));
+    assert.equal(
+      await thumb.evaluate(async (img) => {
+        await img.decode();
+        return img.naturalWidth;
+      }),
+      1,
+    );
+    await click("下一页");
+    await thumb.scrollIntoViewIfNeeded();
+    assert.equal(
+      await thumb.evaluate(async (img) => {
+        await img.decode();
+        return img.naturalWidth;
+      }),
+      3,
+    );
+    await click("上一页");
+    await p.getByText("调整位置", { exact: true }).nth(1).click();
+    const picker = p.locator("dialog[open]");
+    await picker.locator("input").fill("目标题");
+    await picker.locator(".matches button").first().click();
+    await picker.getByText("解析", { exact: true }).click();
+    assert.ok(
+      await picker.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+    );
+    if (process.env.SHOT)
+      await p.screenshot({ path: "test-results/picker" + width + ".png" });
+    await click("移至解析");
+    await p.getByText("编辑题目", { exact: true }).first().click();
+    assert.equal(
+      await p.getByLabel("题目", { exact: true }).inputValue(),
+      "开头【图1】中间结束",
+    );
+    await p.goBack();
+    await click("取消");
+    await openImport(data, "图文.xlsx");
+    await p.getByText("应用修改", { exact: true }).waitFor();
+    assert.equal(await picker.count(), 0);
+    await p.goBack();
+    await click("取消");
+    await openImport(bundle, "改名.praxis");
+    await click("恢复草稿");
+    assert.equal(
+      await p.getByLabel("题目", { exact: true }).inputValue(),
+      "开头【图1】中间结束",
+    );
+    assert.deepEqual(errors, []);
+    console.log(
+      width,
+      "image paging, repeated references, draft isolation and recovery ok",
+    );
     await p.close();
   }
 } catch (e) {

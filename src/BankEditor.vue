@@ -8,7 +8,7 @@ import {
   nextTick,
   toRaw,
 } from "vue";
-import { mark } from "./media.js";
+import QuestionPreview from "./QuestionPreview.vue";
 import { database, uid } from "./data.js";
 import { kinds, ABC } from "./book.js";
 import { validate, exportRows } from "./import.js";
@@ -54,10 +54,36 @@ const filtered = computed(() =>
         [q.n, q.t, q.c, ...q.o].join(" ").includes(filter.value)),
   ),
 );
-const start = computed(() => Math.max(0, Math.floor(top.value / 112) - 2));
-const list = computed(() =>
-  filtered.value.slice(start.value, start.value + 14),
+const rowHeight = ref(112),
+  visible = ref(14);
+watch(
+  container,
+  (el, _, cleanup) => {
+    if (!el) return;
+    el.scrollTop = top.value;
+    const observer = new ResizeObserver(() => {
+      const item = el.querySelector(".item");
+      if (item) rowHeight.value = item.getBoundingClientRect().height || 112;
+      visible.value = Math.ceil(el.clientHeight / rowHeight.value) + 5;
+    });
+    observer.observe(el);
+    cleanup(() => observer.disconnect());
+  },
+  { flush: "post" },
 );
+const start = computed(() =>
+  Math.max(0, Math.floor(top.value / rowHeight.value) - 2),
+);
+const list = computed(() =>
+  filtered.value.slice(start.value, start.value + visible.value),
+);
+function shiftRow(q, d) {
+  const other = filtered.value[filtered.value.indexOf(q) + d];
+  if (!other) return;
+  const a = rows.value.indexOf(q),
+    b = rows.value.indexOf(other);
+  [rows.value[a], rows.value[b]] = [other, q];
+}
 watch(
   () => filtered.value.length,
   () =>
@@ -65,13 +91,29 @@ watch(
       if (container.value) top.value = container.value.scrollTop;
     }),
 );
+watch(
+  [tab, () => !!edit.value],
+  () => {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    document
+      .querySelector("main.fx .bank-editor > section:last-of-type")
+      ?.animate(
+        [
+          { opacity: 0.72, transform: "translateY(4px)" },
+          { opacity: 1, transform: "none" },
+        ],
+        { duration: 160, easing: "ease-out" },
+      );
+  },
+  { flush: "post" },
+);
 const media = computed(() => ids(rows.value));
 const slots = ["题目", ...Array.from(ABC, (x) => "选项" + x), "答案", "解析"];
 const images = computed(() => {
   const out = [];
   for (const [i, q] of rows.value.entries()) {
     for (const [j, t] of exportRows([q])[0].slice(3).entries())
-      for (const h of refs(t)) out.push({ h, i, j });
+      for (const [index, h] of refs(t).entries()) out.push({ h, i, j, index });
   }
   for (const issue of data.value.issues || [])
     out.push({ h: issue[2], i: -1, j: 0, issue });
@@ -89,19 +131,49 @@ const imageList = computed(() => {
   );
 });
 watch(imageFilter, () => (imgPage.value = 0));
-function assign(img) {
-  const pos = prompt(
-    "请输入目标题目的列表序号（从 1 开始）",
-    String(Math.max(1, img.i + 1)),
-  );
-  if (!pos) return;
-  const q = rows.value[Number(pos) - 1];
-  if (!q) return alert("题目不存在");
-  const label = prompt("目标位置：题目、答案、解析或选项A～H", slots[img.j]);
-  if (!label) return;
-  const dest = slots.indexOf(label.trim());
-  if (dest < 0 || (dest >= 1 && dest <= 8 && (q.k >= 2 || dest > q.o.length)))
-    return alert("目标位置无效");
+watch(
+  () => (tab.value === "图片" ? imageList.value.length : null),
+  (n) =>
+    n !== null &&
+    (imgPage.value = Math.min(
+      imgPage.value,
+      Math.max(0, Math.ceil(n / 20) - 1),
+    )),
+);
+const picker = ref(),
+  moving = ref(),
+  query = ref(""),
+  target = ref(),
+  slot = ref(0);
+const candidates = computed(() => {
+  const found = [];
+  for (const q of rows.value) {
+    if (!query.value || [q.n, q.c, q.t].join(" ").includes(query.value))
+      found.push(q);
+    if (found.length === 30) break;
+  }
+  return found;
+});
+function choose(q) {
+  target.value = q;
+  slot.value = 0;
+}
+function locate(img) {
+  moving.value = img;
+  query.value = "";
+  choose(rows.value[img.i] || rows.value[0]);
+  slot.value = img.j;
+  picker.value.showModal();
+}
+function assign() {
+  const img = moving.value,
+    q = target.value,
+    dest = slot.value;
+  if (!q) return;
+  if (rows.value[img.i] === q && dest === img.j) {
+    picker.value.close();
+    return;
+  }
   function field(q, j) {
     return j > 0 && j <= 8
       ? [q.o, j - 1]
@@ -109,17 +181,38 @@ function assign(img) {
   }
   if (img.i >= 0) {
     const [o, k] = field(rows.value[img.i], img.j);
-    o[k] = o[k].replace(tag(img.h), "");
+    let n = 0;
+    o[k] = o[k].replace(imagePattern, (m) => (n++ === img.index ? "" : m));
   } else data.value.issues.splice(data.value.issues.indexOf(img.issue), 1);
   const [o, k] = field(q, dest);
   o[k] = (o[k] || "") + tag(img.h);
+  picker.value.close();
 }
 watch([filter, group, type, tab], () => {
   if (container.value) container.value.scrollTop = 0;
   top.value = 0;
   selected.value.clear();
 });
-const pinned = new Set();
+const promptBox = ref(),
+  question = ref(""),
+  input = ref(null),
+  yes = ref("确定"),
+  no = ref("取消");
+let resolveDialog;
+function ask(text, value = null, ok = "确定", cancel = "取消") {
+  question.value = text;
+  input.value = value;
+  yes.value = ok;
+  no.value = cancel;
+  promptBox.value.showModal();
+  nextTick(() => promptBox.value.querySelector("input")?.focus());
+  return new Promise((resolve) => (resolveDialog = resolve));
+}
+function finish(ok) {
+  promptBox.value.close();
+  resolveDialog(ok ? (input.value ?? true) : null);
+}
+
 let timer,
   disposed = false;
 const draftKey = "editor/" + p.initial.key;
@@ -131,17 +224,7 @@ async function saveDraft() {
       data: toRaw(data.value),
       edit: toRaw(edit.value),
     });
-    const hashes = ids([
-      ...saved.data.qs,
-      ...saved.data.trash,
-      ...(saved.edit ? [saved.edit] : []),
-    ]);
-    for (const h of hashes)
-      if (!pinned.has(h)) {
-        await mark(h, { draft: true });
-        pinned.add(h);
-      }
-    if (disposed) return;
+    saved.time = Date.now();
     await (await database).put("settings", saved, draftKey);
   } catch {
     error.value = "草稿保存失败，请检查设备存储空间";
@@ -153,10 +236,17 @@ function changed() {
   timer = setTimeout(saveDraft, 650);
 }
 watch(data, changed, { deep: true });
-watch(edit, changed, { deep: true });
+watch(
+  edit,
+  (v, old) => {
+    if ((v && v === old) || (!v && dirty.value)) changed();
+  },
+  { deep: true },
+);
 function keyboard(e) {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
     e.preventDefault();
+    if (promptBox.value?.open || picker.value?.open) return;
     if (edit.value) accept(false);
     else submit();
   }
@@ -172,7 +262,20 @@ onMounted(async () => {
   window.addEventListener("beforeunload", unload);
   const last = await (await database).get("settings", draftKey);
   if (last) {
-    if (confirm("发现未保存的草稿，继续编辑？")) {
+    if (!promptBox.value) return;
+    if (
+      await ask(
+        "恢复「" +
+          (last.data.meta[0] || "未命名题库") +
+          "」的草稿？共 " +
+          last.data.qs.length +
+          " 题" +
+          (last.time ? " · " + new Date(last.time).toLocaleString() : ""),
+        null,
+        "恢复草稿",
+        "放弃草稿",
+      )
+    ) {
       data.value = last.data;
       edit.value = last.edit;
     } else await (await database).delete("settings", draftKey);
@@ -187,6 +290,8 @@ onBeforeUnmount(() => {
 defineExpose({
   leave: () =>
     !busy.value &&
+    !promptBox.value?.open &&
+    !picker.value?.open &&
     !working.value &&
     (!dirty.value || confirm("还有未保存的内容，保留草稿并离开？")),
 });
@@ -197,19 +302,19 @@ function reorderGroup(i, j) {
     (a, b) => (rank.get(a.c) ?? Infinity) - (rank.get(b.c) ?? Infinity),
   );
 }
-function addGroup() {
-  const value = prompt("输入" + title.value + "名称")?.trim();
+async function addGroup() {
+  const value = (await ask("输入" + title.value + "名称", ""))?.trim();
   if (!value || options.value.some((x) => x.value === value)) return;
   groups.value.push(value);
   if (edit.value) edit.value.c = value;
 }
-function rename(g, remove = false) {
+async function rename(g, remove = false) {
   const name = remove
     ? "未分组"
-    : prompt("输入新名称，输入现有名称可合并", g)?.trim();
+    : (await ask("输入新名称，输入现有名称可合并", g))?.trim();
   if (!name || name === g) return;
   const merge = options.value.some((x) => x.value === name);
-  if (merge && !confirm("将该组题目移至「" + name + "」？")) return;
+  if (merge && !(await ask("将该组题目移至「" + name + "」？"))) return;
   for (const q of [...rows.value, ...trash.value]) if (q.c === g) q.c = name;
   groups.value.splice(groups.value.indexOf(g), 1, ...(merge ? [] : [name]));
   if (group.value === g) group.value = "";
@@ -245,12 +350,12 @@ function begin(
   }
   nextTick(() => document.querySelector(".bank-editor textarea")?.focus());
 }
-function changeType(k) {
+async function changeType(k) {
   const q = edit.value;
   if (k === q.k) return;
   if (
-    (q.a || q.o.some(Boolean)) &&
-    !confirm("更改题型会清空选项和标准答案，继续？")
+    (q.a || q.ax || q.o.some(Boolean)) &&
+    !(await ask("更改题型会清空选项、标准答案和答案附图，继续？"))
   )
     return;
   Object.assign(q, {
@@ -280,7 +385,7 @@ function answer(c) {
         ? q.a.replace(c, "")
         : [...q.a, c].sort().join("");
 }
-function accept(again) {
+async function accept(again) {
   if (working.value || busy.value) return;
   const q = edit.value;
   try {
@@ -298,7 +403,12 @@ function accept(again) {
         p.initial.bank &&
         JSON.stringify([old.t, old.a, old.k, old.o]) !==
           JSON.stringify([item.t, item.a, item.k, item.o]) &&
-        confirm("题目或答案已修改，重置该题学习进度？取消则保留进度。")
+        (await ask(
+          "题目或答案已修改，重置该题学习进度？",
+          null,
+          "重置进度",
+          "保留进度",
+        ))
       )
         item.id = uid();
       rows.value[i] = item;
@@ -312,7 +422,9 @@ function accept(again) {
         if (container.value) {
           container.value.scrollTop = Math.max(
             0,
-            filtered.value.findIndex((row) => row.id === item.id) * 112 - 80,
+            filtered.value.findIndex((row) => row.id === item.id) *
+              rowHeight.value -
+              80,
           );
           container.value.scrollIntoView({ block: "nearest" });
         }
@@ -321,8 +433,9 @@ function accept(again) {
     error.value = e.message;
   }
 }
-function remove(set) {
-  if (!set.size || !confirm("将 " + set.size + " 道题移入题目回收站？")) return;
+async function remove(set) {
+  if (!set.size || !(await ask("将 " + set.size + " 道题移入题目回收站？")))
+    return;
   for (const q of rows.value) if (set.has(q.id)) trash.value.push(q);
   data.value.qs = rows.value.filter((q) => !set.has(q.id));
   selected.value.clear();
@@ -333,14 +446,16 @@ function submit() {
   if (!rows.value.length && p.initial.preview)
     return (error.value = "请至少添加一道题");
   if (data.value.issues?.length) return (error.value = "请先处理待确认图片");
+  let warnings = [];
   if (rows.value.length) {
     const check = validate(meta.value, exportRows(rows.value));
+    warnings = check.warnings;
     if (check.errors.length)
       return (error.value =
         "第 " + (check.errors[0][0] - 1) + " 题：" + check.errors[0][1]);
   }
   busy.value = true;
-  Promise.resolve(p.apply(structuredClone(toRaw(data.value))))
+  Promise.resolve(p.apply(structuredClone(toRaw(data.value)), warnings))
     .then(async () => {
       disposed = true;
       dirty.value = false;
@@ -353,7 +468,72 @@ function submit() {
 }
 </script>
 <template>
-  <div class="bank-editor">
+  <div
+    class="bank-editor"
+    :inert="busy || !!working"
+    :aria-busy="busy || !!working"
+  >
+    <dialog
+      ref="promptBox"
+      @cancel.prevent="no !== '放弃草稿' && finish(false)"
+    >
+      <form @submit.prevent="finish(true)">
+        <h3>{{ question }}</h3>
+        <input v-if="input !== null" v-model="input" aria-label="名称" />
+        <div class="row">
+          <button type="button" @click="finish(false)">{{ no }}</button><button
+            class="solid"
+          >
+            {{ yes }}
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <dialog ref="picker" @close="moving = null">
+      <template v-if="moving">
+        <div class="spread">
+          <h2>调整图片位置</h2>
+          <button @click="picker.close()">取消</button>
+        </div>
+        <Picture :hash="moving.h" small />
+        <input
+          v-model="query"
+          placeholder="搜索题号、分组或题干"
+          @input="target = null"
+        />
+        <div class="matches">
+          <button
+            v-for="q in candidates"
+            :key="q.id"
+            :class="{ selected: q === target }"
+            @click="choose(q)"
+          >
+            {{ q.n }} · {{ q.c }}　{{
+              q.t.replace(imagePattern, "[图]").slice(0, 80)
+            }}
+          </button>
+          <small v-if="!candidates.length">没有匹配的题目</small>
+          <small v-else-if="candidates.length === 30"
+            >仅显示前 30 题，可继续输入缩小范围</small
+          >
+        </div>
+        <template v-if="target">
+          <p>第 {{ target.n }} 题　<Rich :text="target.t" small /></p>
+          <div class="row">
+            <template v-for="(label, i) in slots"
+              ><button
+                v-if="!i || i > 8 || (target.k < 2 && i <= target.o.length)"
+                :class="{ selected: slot === i }"
+                @click="slot = i"
+              >
+                {{ label }}
+              </button></template
+            >
+          </div>
+          <button class="solid" @click="assign">移至{{ slots[slot] }}</button>
+        </template>
+      </template>
+    </dialog>
     <div class="spread">
       <h1>
         {{
@@ -455,14 +635,7 @@ function submit() {
       <button @click="preview = !preview">
         {{ preview ? "收起预览" : "预览" }}
       </button>
-      <article v-if="preview">
-        <h3><Rich :text="edit.t" /></h3>
-        <p v-for="(o, i) in edit.o">{{ ABC[i] }}　<Rich :text="o" /></p>
-        <aside>
-          答案　<Rich :text="edit.a" /><Rich :text="edit.ax" />
-          <p><Rich :text="edit.x" /></p>
-        </aside>
-      </article>
+      <QuestionPreview v-if="preview" :q="edit" />
       <div class="actions row">
         <button
           @click="
@@ -570,31 +743,46 @@ function submit() {
           {{ data.issues?.length || 0 }} 张待确认
         </p>
         <div
-          v-for="img of imageList.slice(imgPage * 20, imgPage * 20 + 20)"
-          class="spread"
+          v-for="(img, idx) of imageList.slice(imgPage * 20, imgPage * 20 + 20)"
+          :key="[img.h, img.i, img.j, img.index, idx].join('/:')"
+          class="image-row"
         >
           <Picture v-if="img.h" :hash="img.h" small /><span>{{
             img.i < 0
               ? img.issue[1]
-              : "第 " + (img.i + 1) + " 题 · " + slots[img.j]
-          }}</span
-          ><button v-if="img.h" @click="assign(img)">调整位置</button
+              : "题号 " +
+                rows[img.i].n +
+                " · " +
+                slots[img.j] +
+                " · 图" +
+                (img.index + 1)
+          }}</span>
+          <div class="image-actions">
+            <button v-if="img.i >= 0" @click="begin(rows[img.i])">
+              编辑题目</button
+            ><button v-if="img.h" @click="locate(img)">调整位置</button
+            ><button
+              v-if="img.issue"
+              @click="data.issues.splice(data.issues.indexOf(img.issue), 1)"
+            >
+              忽略
+            </button>
+          </div>
+        </div>
+        <div class="spread">
+          <button :disabled="!imgPage" @click="imgPage--">上一页</button
+          ><small
+            >{{ imgPage + 1 }} /
+            {{ Math.max(1, Math.ceil(imageList.length / 20)) }}</small
           ><button
-            v-if="img.issue"
-            @click="data.issues.splice(data.issues.indexOf(img.issue), 1)"
+            :disabled="(imgPage + 1) * 20 >= imageList.length"
+            @click="imgPage++"
           >
-            忽略
+            下一页
           </button>
         </div>
-        <button :disabled="!imgPage" @click="imgPage--">上一页</button
-        ><button
-          :disabled="(imgPage + 1) * 20 >= imageList.length"
-          @click="imgPage++"
-        >
-          下一页
-        </button>
       </section>
-      <section v-else>
+      <section v-else :key="tab">
         <div class="spread">
           <b>{{ filtered.length }} 道题</b
           ><button v-if="tab === '题目'" class="solid" @click="begin()">
@@ -649,8 +837,10 @@ function submit() {
           ref="container"
           @scroll="top = $event.target.scrollTop"
         >
-          <div :style="{ height: filtered.length * 112 + 'px' }">
-            <div :style="{ transform: 'translateY(' + start * 112 + 'px)' }">
+          <div :style="{ height: filtered.length * rowHeight + 'px' }">
+            <div
+              :style="{ transform: 'translateY(' + start * rowHeight + 'px)' }"
+            >
               <div v-for="q in list" :key="q.id" class="item">
                 <div class="line">
                   <input
@@ -665,14 +855,8 @@ function submit() {
                 <div class="row" v-if="tab === '题目'">
                   <button @click="begin(q)">编辑</button
                   ><button @click="begin(q, true)">复制</button
-                  ><button
-                    @click="reorder(rows, rows.indexOf(q), rows.indexOf(q) - 1)"
-                  >
-                    上移</button
-                  ><button
-                    @click="reorder(rows, rows.indexOf(q), rows.indexOf(q) + 1)"
-                  >
-                    下移</button
+                  ><button @click="shiftRow(q, -1)">上移</button
+                  ><button @click="shiftRow(q, 1)">下移</button
                   ><button @click="remove(new Set([q.id]))">删除</button>
                 </div>
                 <button
@@ -697,7 +881,7 @@ function submit() {
 </template>
 <style scoped>
 .bank-editor {
-  max-width: 960px;
+  min-width: 0;
   margin: auto;
 }
 .bank-editor section {
@@ -733,11 +917,17 @@ function submit() {
   box-shadow: inset 0 0 0 2px var(--green);
 }
 .item {
-  height: 112px;
+  height: max(112px, 7rem);
   border-bottom: 1px solid var(--line);
   padding: 6px 0;
 }
+.item .row {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 4px;
+}
 .item button {
+  flex-shrink: 0;
   padding: 6px 10px;
   color: var(--green);
   font-size: 13px;
@@ -788,6 +978,63 @@ function submit() {
   }
   .bank-editor .row {
     gap: 4px;
+  }
+}
+dialog {
+  inset: 0;
+  margin: auto;
+  padding: 20px;
+  width: 500px;
+  max-height: 85dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+dialog input {
+  width: 100%;
+  margin: 10px 0;
+}
+dialog > .solid {
+  margin-top: 14px;
+}
+dialog .row {
+  margin-top: 12px;
+}
+.matches {
+  max-height: 26dvh;
+  overflow: auto;
+  display: grid;
+  gap: 4px;
+  margin-bottom: 14px;
+}
+.matches button {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.image-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 10px;
+}
+.image-row > span:nth-child(2) {
+  flex: 1;
+  min-width: 110px;
+  overflow-wrap: anywhere;
+}
+.image-row button {
+  padding: 8px;
+  color: var(--green);
+}
+.image-actions {
+  display: flex;
+  margin-left: auto;
+}
+@media (max-width: 580px) {
+  .image-actions {
+    width: 100%;
+    justify-content: flex-end;
   }
 }
 </style>
