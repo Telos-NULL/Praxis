@@ -2,17 +2,16 @@
 import QuestionType from "./QuestionType.vue";
 import Rich from "./Rich.vue";
 import { ABC } from "./book.js";
-defineProps(["q"]);
+defineProps({ q: Object, compact: Boolean });
 </script>
 <template>
-  <div class="question-card preview-question">
-    <div class="row">
+  <div class="preview-question" :class="{ 'question-card': !compact }">
+    <div v-if="!compact" class="row">
       <QuestionType :kind="q.k" /><small>{{ q.n }} · {{ q.c }}</small>
     </div>
     <h2 class="stem"><Rich :text="q.t" /></h2>
     <div class="option" v-for="(o, i) in q.o" :key="i">
-      <b>{{ ABC[i] }}</b
-      ><span class="option-copy"><Rich :text="o" /></span>
+      <b>{{ ABC[i] }}</b><span class="option-copy"><Rich :text="o" /></span>
     </div>
     <aside>
       参考答案　<Rich :text="q.k === 2 ? q.o[ABC.indexOf(q.a)] : q.a" /><Rich
@@ -30,6 +29,9 @@ defineProps(["q"]);
 }
 .option {
   cursor: default;
+  display: flex;
+  gap: 10px;
+  border-radius: 12px;
 }
 aside {
   margin-top: 16px;

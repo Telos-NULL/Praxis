@@ -107,6 +107,7 @@ export function project(events, map = new Map(), aliases = new Map()) {
         tasks: new Map(),
         versions: [],
         states: new Map(),
+        notes: new Map(),
         history: [],
         scores: [],
         round: "",
@@ -217,6 +218,12 @@ export function project(events, map = new Map(), aliases = new Map()) {
   return [...map.values()].filter((s) => s.bank);
 }
 export function apply(s, e) {
+  if (e.type === "note" && e.q && typeof e.value === "string") {
+    const id = s.aliases?.get(e.q) || e.q;
+    const old = s.notes.get(id);
+    if (!old || compare(old, e) < 0) s.notes.set(id, e);
+    return;
+  }
   if ((e.epoch || "") !== s.epoch) return;
   if (!e.q) return;
   const id = s.aliases?.get(e.q) || e.q;
@@ -261,15 +268,13 @@ export function apply(s, e) {
       task.papers?.delete(id);
       const answers = (task.answers ??= new Map());
       if (!answers.has(id)) answers.set(id, []);
-      answers
-        .get(id)
-        .push({
-          pick: e.pick,
-          rating: e.rating,
-          ok: e.ok,
-          multi: e.multi,
-          subjective: e.subjective,
-        });
+      answers.get(id).push({
+        pick: e.pick,
+        rating: e.rating,
+        ok: e.ok,
+        multi: e.multi,
+        subjective: e.subjective,
+      });
       const completed = (task.completed ??= new Map());
       completed.set(id, (completed.get(id) || 0) + 1);
       if (e.insertAt != null) {
@@ -303,7 +308,7 @@ export async function readProjection(db) {
     cfg = tx.objectStore("settings"),
     idx = tx.objectStore("events").index("ordered");
   const gen = await cfg.get("generation");
-  let key = (await cfg.get("projection39")) && (await cfg.get("checkpointKey")),
+  let key = (await cfg.get("projection41")) && (await cfg.get("checkpointKey")),
     map = key ? await cfg.get("checkpoint") : new Map(),
     n = 0;
   while (true) {
@@ -351,7 +356,7 @@ export async function readProjection(db) {
   if (n >= 1000 || replay) {
     const save = db.transaction("settings", "readwrite");
     if ((await save.store.get("generation")) === gen) {
-      save.store.put(true, "projection39");
+      save.store.put(true, "projection41");
       save.store.put(key, "checkpointKey");
       save.store.put(map, "checkpoint");
     }

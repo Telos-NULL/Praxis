@@ -230,7 +230,7 @@ function jump(i) {
           :text="rows[current].answer"
         />
       </p>
-      <Rich :text="rows[current].explanation" />
+      <Rich :text="rows[current].explanation" /><slot />
     </div>
     <footer v-else class="spread">
       <button v-if="next >= 0" class="solid" @click="jump(next)">

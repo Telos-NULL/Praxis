@@ -39,6 +39,7 @@ export async function workbook(
   const z = new Zip(),
     names = ["使用说明", "题库信息", "题目数据", "分组管理"];
   rows = rows.map((r) => [...r]);
+  const notes = questions.some((q) => typeof q.personal === "string");
   const heights = await exportDrawings(z, rows, media);
   const groups = [
     ...new Set([...(meta[10] || []), ...rows.map((r) => r[1])].filter(Boolean)),
@@ -295,15 +296,17 @@ export async function workbook(
     .join("");
   sheet(
     3,
-    [12, 20, 15, 54, ...Array(8).fill(22), 28, 45, 16],
+    [12, 20, 15, 54, ...Array(8).fill(22), 28, 45, 16, ...(notes ? [42] : [])],
     [
-      [...cols, "内部标识"],
+      [...cols, "内部标识", ...(notes ? ["个人备注"] : [])],
       ...rows.map((r, i) => [
         ...Array.from({ length: 14 }, (_, j) => r[j] || ""),
         questions[i]?.id || "",
+        ...(notes ? [questions[i]?.personal || ""] : []),
       ]),
     ],
-    '<autoFilter ref="A1:N' +
+    '<autoFilter ref="A1:' +
+      (notes ? "P" : "N") +
       Math.max(2, rows.length + 1) +
       '"/>' +
       rules +

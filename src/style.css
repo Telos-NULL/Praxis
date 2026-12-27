@@ -1580,3 +1580,10 @@ dialog.tool-sheet.card-drawer {
 .question-card .picture {
   width: 100%;
 }
+.wrong-export {
+  display: grid;
+  gap: 16px;
+}
+.wrong-export .auto-switch {
+  justify-content: space-between;
+}

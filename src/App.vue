@@ -46,6 +46,11 @@ import {
   protectedMedia,
   dropImport,
 } from "./media.js";
+import { NotebookPen } from "@lucide/vue";
+import WrongBook from "./WrongBook.vue";
+import QuestionNote from "./QuestionNote.vue";
+import ToggleSwitch from "./ToggleSwitch.vue";
+import { imagePattern } from "./assets.js";
 import QuestionPreview from "./QuestionPreview.vue";
 import { correct } from "./import.js";
 import { kinds, ABC } from "./book.js";
@@ -637,16 +642,15 @@ function changed() {
     else scheduleUpload();
   }
 }
-async function record(e, position) {
+async function record(e, position, owner = bank.value) {
   writing.value++;
   try {
-    await commitEvent(e, position);
+    await commitEvent(e, position, owner);
   } finally {
     writing.value--;
   }
 }
-async function commitEvent(e, position) {
-  const owner = bank.value;
+async function commitEvent(e, position, owner = bank.value) {
   await insert([e], true, position);
   pending.value++;
   changed();
@@ -663,7 +667,7 @@ async function commitEvent(e, position) {
     if (t) t.grading = true;
     tick.value++;
   } else if (
-    ["answer", "star", "dismiss", "defer", "examPick"].includes(e.type)
+    ["answer", "star", "note", "dismiss", "defer", "examPick"].includes(e.type)
   ) {
     apply(owner, e);
     if (e.session) {
@@ -986,6 +990,107 @@ function cancelImport() {
   routes.back();
   dropImport(task).catch(() => message("临时资源将在下次清理"));
 }
+const previewQuestion = shallowRef();
+const wrongRows = computed(() => questions.value.filter((x) => state(x).wrong));
+const defaultFilters = () => ({
+  group: "",
+  query: "",
+  kind: "",
+  notes: false,
+  limit: 30,
+  open: "",
+});
+const wrongFilters = ref(defaultFilters());
+watch(current, () => (wrongFilters.value = defaultFilters()));
+function note(id) {
+  tick.value;
+  return bank.value?.notes.get(id)?.value || "";
+}
+function writer(id) {
+  const owner = bank.value;
+  return async (value) => {
+    try {
+      const e = event(owner.b, "note", { q: id, value });
+      e.time = Math.max(e.time, (owner.notes.get(id)?.time || 0) + 1);
+      await record(e, undefined, owner);
+    } catch (err) {
+      message("备注保存失败：" + err.message);
+      throw err;
+    }
+  };
+}
+function removeWrong(x) {
+  if (confirm("将这道题移出错题集？答题记录和个人备注会保留。"))
+    safe("移出错题集", () => action("dismiss", { q: x.id }));
+}
+const exportOptions = ref({}),
+  subset = shallowRef([]);
+function prepareWrong(rows) {
+  subset.value = rows;
+  exportOptions.value = {
+    filtered: !!rows.length && rows.length !== wrongRows.value.length,
+    format: "xlsx",
+    answers: true,
+    solutions: true,
+    images: true,
+    notes: true,
+  };
+  showSheet("wrong");
+}
+function exportWrong() {
+  const opts = exportOptions.value,
+    pack = opts.format === "praxis";
+  const pool = opts.filtered ? subset.value : wrongRows.value;
+  const title = name(bank.value) + "_错题集";
+  const meta = [
+    title,
+    "",
+    bank.value.bank.meta[2] || "",
+    "",
+    "",
+    "",
+    "",
+    uid(),
+    "3",
+    groupName.value,
+    [...new Set(pool.map((x) => x.c))],
+  ];
+  const clean = (text) =>
+    pack || opts.images
+      ? text
+      : (text || "").replace(imagePattern, "【图片已省略】");
+  const qs = pool.map((x) => ({
+    id: uid(),
+    n: x.n,
+    c: x.c,
+    k: x.k,
+    t: clean(x.t),
+    o: x.o.map(clean),
+    a: pack || opts.answers ? clean(x.a) : "",
+    ax: pack || opts.answers ? clean(x.ax) : "",
+    x: opts.solutions ? clean(x.x) : "",
+    ...(opts.notes ? { personal: note(x.id) } : {}),
+  }));
+  const date = new Date();
+  const stamp = [
+    date.getFullYear(),
+    String(date.getMonth() + 1).padStart(2, "0"),
+    String(date.getDate()).padStart(2, "0"),
+  ].join("-");
+  dismissSheet(() =>
+    safe("导出错题集", async () => {
+      await collect(
+        ids(qs),
+        undefined,
+        (i, n) => (busy.value = "补齐图片 " + i + "/" + n),
+      );
+      download(
+        await job(pack ? "package" : "export", { meta, qs }),
+        title + "_" + stamp + "." + opts.format,
+      );
+    }),
+  );
+}
 function exportBook(s, format = "xlsx") {
   safe("准备题库文件", async () => {
     const qs = await loadParts(s.bank.parts);
@@ -1072,6 +1177,15 @@ async function saveBook(
     await Promise.all(
       media.slice(i, i + 64).map((h) => mark(h, { permanent: true })),
     );
+  const importedNotes = [],
+    bankById = catalog.value.find((s) => s.b === b);
+  qs = qs.map((q) => {
+    if (!q.personal) return q;
+    const { personal, ...clean } = q;
+    if (!parent || !bankById?.notes.get(q.id))
+      importedNotes.push(event(b, "note", { q: q.id, value: personal }));
+    return clean;
+  });
   const parts = await job("save", { qs });
   await insert([
     event(b, "bank", {
@@ -1085,6 +1199,7 @@ async function saveBook(
       ...(!parent ? { merge: mergeNew.value } : {}),
       ...(source ? { source } : {}),
     }),
+    ...importedNotes,
   ]);
   await reload(b);
   changed();
@@ -1823,6 +1938,7 @@ async function finish() {
         return {
           ...r,
           disabled: false,
+          id,
           question: x.t,
           pick: a?.pick,
           answer: (x.k === 2 ? x.o[ABC.indexOf(x.a)] : x.a) + (x.ax || ""),
@@ -2766,7 +2882,7 @@ function scheduleNext() {
           result.value === true &&
           !saving.value &&
           !document.hidden &&
-          !document.querySelector("dialog[open]")
+          !document.querySelector("dialog[open], .personal textarea")
         )
           next();
       }, practice.value.delay);
@@ -2837,7 +2953,7 @@ watch(frame, async (key) => {
         <nav>
           <button
             v-for="(item, i) in nav"
-            :class="{ selected: i === page }"
+            :class="{ selected: i === page || (page === 5 && i === 0) }"
             @click="go(i)"
           >
             <component :is="icons[i]" />{{ item }}
@@ -2891,7 +3007,11 @@ watch(frame, async (key) => {
             ? '答题卡'
             : sheet === 'library'
               ? '公共题库'
-              : '仓库转移'
+              : sheet === 'wrong'
+                ? '导出错题集'
+                : sheet === 'notes'
+                  ? '题目备注'
+                  : '仓库转移'
         "
         @cancel.prevent="dismissSheet()"
         @click="outsideSheet"
@@ -2909,7 +3029,11 @@ watch(frame, async (key) => {
           :report="true"
           @close="dismissSheet()"
           @jump="(i) => (reportIndex = i)"
-        />
+          ><QuestionNote
+            :key="examReport[reportIndex].id"
+            :value="note(examReport[reportIndex].id)"
+            :save="writer(examReport[reportIndex].id)"
+        /></AnswerCard>
         <AnswerCard
           v-else-if="sheet === 'card' && session"
           :rows="cards"
@@ -2928,6 +3052,61 @@ watch(frame, async (key) => {
           @close="dismissSheet()"
           @import="(file, source) => dismissSheet(() => openFile(file, source))"
         />
+        <div v-else-if="sheet === 'notes'">
+          <div class="spread">
+            <h2>题目备注</h2>
+            <button @click="dismissSheet()">关闭</button>
+          </div>
+          <QuestionPreview :q="previewQuestion" />
+          <QuestionNote
+            :value="note(previewQuestion.id)"
+            :save="writer(previewQuestion.id)"
+          />
+        </div>
+        <div v-else-if="sheet === 'wrong'" class="wrong-export">
+          <div class="spread">
+            <h2>导出错题集</h2>
+            <button @click="dismissSheet()">取消</button>
+          </div>
+          <div class="row">
+            <button
+              v-for="fmt in ['xlsx', 'praxis']"
+              :class="{ selected: exportOptions.format === fmt }"
+              @click="exportOptions.format = fmt"
+            >
+              {{ fmt === "xlsx" ? "Excel" : "Praxis 题库" }}
+            </button>
+          </div>
+          <ToggleSwitch
+            v-if="subset.length && subset.length !== wrongRows.length"
+            v-model="exportOptions.filtered"
+            >仅导出筛选结果（{{ subset.length }} 题）</ToggleSwitch
+          >
+          <template v-if="exportOptions.format === 'xlsx'">
+            <ToggleSwitch v-model="exportOptions.answers"
+              >包含正确答案</ToggleSwitch
+            >
+            <ToggleSwitch v-model="exportOptions.images"
+              >包含题目图片</ToggleSwitch
+            >
+          </template>
+          <ToggleSwitch v-model="exportOptions.solutions"
+            >包含解析</ToggleSwitch
+          >
+          <ToggleSwitch v-model="exportOptions.notes"
+            >包含个人备注</ToggleSwitch
+          >
+          <small v-if="exportOptions.format === 'praxis'"
+            >保留答案和图片，可作为独立题库导入。</small
+          >
+          <small v-else-if="!exportOptions.answers || !exportOptions.images"
+            >省略答案或图片的文件适合打印，重新导入时可能缺少题目内容。</small
+          >
+          <button class="solid" @click="exportWrong">
+            导出
+            {{ exportOptions.filtered ? subset.length : wrongRows.length }} 道题
+          </button>
+        </div>
         <TransferDialog
           v-else
           :bound="bound"
@@ -3015,9 +3194,14 @@ watch(frame, async (key) => {
           <div>
             <small v-if="page !== 4"
               >{{
-                ["今日学习", "题库管理", "练习中心", "学习报告", "个人空间"][
-                  page
-                ]
+                [
+                  "今日学习",
+                  "题库管理",
+                  "练习中心",
+                  "学习报告",
+                  "个人空间",
+                  "错题复习",
+                ][page]
               }}　/　{{ new Date().toLocaleDateString("zh-CN") }}</small
             >
             <h1>
@@ -3026,7 +3210,7 @@ watch(frame, async (key) => {
                   ? bank
                     ? "继续学习"
                     : "开始你的第一次练习"
-                  : ["", "我的题库", "刷题", "学习统计", "我的"][page]
+                  : ["", "我的题库", "刷题", "学习统计", "我的", "错题集"][page]
               }}
             </h1>
           </div>
@@ -3272,6 +3456,18 @@ watch(frame, async (key) => {
               />
             </div></section
         ></template>
+        <WrongBook
+          v-if="bank && page === 5"
+          :key="current"
+          :rows="wrongRows"
+          :filters="wrongFilters"
+          :group-name="groupName"
+          :note="note"
+          :save="writer"
+          @train="start('错题训练', null, $event)"
+          @remove="removeWrong"
+          @export="prepareWrong"
+        />
         <template v-if="loaded && bank && page === 0">
           <section class="hero">
             <div>
@@ -3334,7 +3530,11 @@ watch(frame, async (key) => {
                 ['待复习', metrics.due, 5],
                 ['错题', metrics.wrong, 3],
               ]"
-              @click="start(i === 2 ? '每日新题' : modes[i])"
+              role="button"
+              tabindex="0"
+              @keydown.enter="$event.currentTarget.click()"
+              @keydown.space.prevent="$event.currentTarget.click()"
+              @click="i === 3 ? go(5) : start(i === 2 ? '每日新题' : modes[i])"
             >
               <small>{{ title }}</small>
               <h2>{{ n }} <small>题</small></h2>
@@ -3437,6 +3637,15 @@ watch(frame, async (key) => {
                   :text="x.t"
                   small
                 /></button
+              ><button
+                aria-label="题目备注"
+                :class="{ selected: !!note(x.id) }"
+                @click="
+                  previewQuestion = x;
+                  showSheet('notes');
+                "
+              >
+                <NotebookPen :size="18" /></button
               ><button v-if="state(x).count" @click="showHistory(x)">
                 记录
               </button>
@@ -3650,12 +3859,24 @@ watch(frame, async (key) => {
                   }}<ArrowRight />
                 </button></div
             ></template>
+            <QuestionNote
+              v-if="!exam"
+              @focusin="stopAuto"
+              :key="q.id"
+              :value="note(q.id)"
+              :save="writer(q.id)"
+            />
           </section>
         </template>
         <section v-if="details" id="study-log">
           <button @click="routes.back">关闭记录</button>
           <QuestionType :kind="details.x.k" />
           <h3><Rich :text="details.x.t" /></h3>
+          <QuestionNote
+            :key="details.x.id"
+            :value="note(details.x.id)"
+            :save="writer(details.x.id)"
+          />
           <div v-if="details.x.k === 1" class="row">
             <small v-for="key in ['正确', '漏选', '错选', '混合']"
               >{{ key === "混合" ? "漏选并错选" : key }}

@@ -57,7 +57,7 @@ export async function parse(file, store) {
     const media = {},
       p = validate(
         meta,
-        exportRows(qs).map((r, i) => [...r, qs[i].id]),
+        exportRows(qs).map((r, i) => [...r, qs[i].id, qs[i].personal]),
       );
     for (const h of ids(p.qs)) {
       const bytes = await z.file("media/" + h)?.async("uint8array");
@@ -94,7 +94,7 @@ export async function parse(file, store) {
       for (const c of (m[2] || "").matchAll(
         /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g,
       )) {
-        const col = c[1].match(/\br="([A-O])\d+"/)?.[1],
+        const col = c[1].match(/\br="([A-P])\d+"/)?.[1],
           s = c[2] || "";
         if (!col) continue;
         if (/<f\b/.test(s) && !s.includes("DISPIMG"))
@@ -140,7 +140,8 @@ export async function parse(file, store) {
           }
         : null,
     );
-  rows.shift();
+  if (rows.shift()?.[15] !== "个人备注")
+    for (const row of rows) if (row) row.length = Math.min(row.length, 15);
   const p = validate(meta, rows);
   for (const h of ids(p.qs))
     if (!available.has(h) && !media[h]) throw Error("缺失图片，请检查原文件");
@@ -214,6 +215,9 @@ export function validate(meta, rows) {
     qs.push({
       id,
       ...(ax ? { ax } : {}),
+      ...(typeof r[15] === "string" && r[15].trim()
+        ? { personal: r[15].trim() }
+        : {}),
       n: n || String(i + 1),
       c: c || (meta[8] === "3" ? "未分组" : "默认章节"),
       k,
