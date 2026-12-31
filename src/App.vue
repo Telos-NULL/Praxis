@@ -8,6 +8,9 @@ import AboutPraxis from "./AboutPraxis.vue";
 import SyncGuide from "./SyncGuide.vue";
 import { nextTick, ref, shallowRef, computed, onMounted, watch } from "vue";
 import {
+  BookMarked,
+  CircleQuestionMark,
+  CircleX,
   House,
   Library,
   BookOpen,
@@ -99,8 +102,14 @@ const { dark, displayedMode, hint, chooseTheme, cycleTheme } = useTheme();
 const loaded = ref(false),
   writing = ref(0),
   saving = ref(false);
-const nav = ["首页", "题库", "刷题", "统计", "我的"],
-  icons = [House, Library, BookOpen, ChartColumn, UserRound];
+const nav = [
+  { id: 0, label: "首页", icon: House },
+  { id: 1, label: "题库", icon: Library },
+  { id: 2, label: "刷题", icon: BookOpen },
+  { id: 5, label: "复习", icon: BookMarked },
+  { id: 3, label: "统计", icon: ChartColumn },
+  { id: 4, label: "我的", icon: UserRound },
+];
 const page = ref(0),
   notice = ref(""),
   busy = ref(""),
@@ -1019,18 +1028,14 @@ const defaultFilters = () => ({
   limit: 30,
   open: "",
 });
-const wrongFilters = ref(defaultFilters());
+const reviewFilters = ref([defaultFilters(), defaultFilters()]);
+const wrongFilters = computed(
+  () => reviewFilters.value[Number(fuzzyBook.value)],
+);
 watch(current, () => {
   fuzzyBook.value = false;
-  wrongFilters.value = defaultFilters();
+  reviewFilters.value = [defaultFilters(), defaultFilters()];
 });
-watch(
-  fuzzyBook,
-  () => {
-    wrongFilters.value = defaultFilters();
-  },
-  { flush: "sync" },
-);
 function note(id) {
   tick.value;
   return bank.value?.notes.get(id)?.value || "";
@@ -1810,7 +1815,7 @@ async function start(mode, one, custom) {
   await persist();
 }
 const canMark = computed(
-  () => q.value?.k < 2 && !exam.value && session.value?.mode !== "背题模式",
+  () => q.value?.k <= 2 && !exam.value && session.value?.mode !== "背题模式",
 );
 const marked = computed(() => {
   const s = session.value;
@@ -3026,11 +3031,13 @@ watch(frame, async (key) => {
         >
         <nav>
           <button
-            v-for="(item, i) in nav"
-            :class="{ selected: i === page || (page === 5 && i === 0) }"
-            @click="go(i)"
+            v-for="item in nav"
+            :key="item.id"
+            :class="{ selected: item.id === page }"
+            :aria-current="item.id === page ? 'page' : undefined"
+            @click="item.id === 5 ? openBook(false) : go(item.id)"
           >
-            <component :is="icons[i]" />{{ item }}
+            <component :is="item.icon" />{{ item.label }}
           </button>
         </nav>
         <div class="row">
@@ -3142,6 +3149,7 @@ watch(frame, async (key) => {
             <h2>导出{{ bookTitle }}</h2>
             <button @click="dismissSheet()">取消</button>
           </div>
+          <p>{{ name(bank) }} · {{ bookTitle }}共 {{ wrongRows.length }} 道</p>
           <div class="row">
             <button
               v-for="fmt in ['xlsx', 'praxis']"
@@ -3274,7 +3282,7 @@ watch(frame, async (key) => {
                   "练习中心",
                   "学习报告",
                   "个人空间",
-                  "错题复习",
+                  "专项复习",
                 ][page]
               }}　/　{{ new Date().toLocaleDateString("zh-CN") }}</small
             >
@@ -3284,7 +3292,7 @@ watch(frame, async (key) => {
                   ? bank
                     ? "继续学习"
                     : "开始你的第一次练习"
-                  : ["", "我的题库", "刷题", "学习统计", "我的", bookTitle][
+                  : ["", "我的题库", "刷题", "学习统计", "我的", "复习中心"][
                       page
                     ]
               }}
@@ -3533,20 +3541,25 @@ watch(frame, async (key) => {
             </div></section
         ></template>
         <template v-if="bank && page === 5">
-          <div class="row book-tabs">
+          <div class="book-tabs" role="group" aria-label="选择复习题集">
             <button
-              :class="{ selected: !fuzzyBook }"
-              :aria-pressed="!fuzzyBook"
-              @click="fuzzyBook = false"
+              v-for="(title, i) in ['错题集', '模糊题集']"
+              :key="title"
+              :class="i ? 'fuzzy' : 'forgotten'"
+              :aria-pressed="fuzzyBook === !!i"
+              @click="fuzzyBook = !!i"
             >
-              错题 {{ metrics.wrong }}
-            </button>
-            <button
-              :class="{ selected: fuzzyBook }"
-              :aria-pressed="fuzzyBook"
-              @click="fuzzyBook = true"
-            >
-              模糊 {{ memory.counts.fuzzy }}
+              <span
+                ><component :is="i ? CircleQuestionMark : CircleX" />{{
+                  title
+                }}</span
+              >
+              <Check v-if="fuzzyBook === !!i" class="book-check" />
+              <strong
+                >{{ i ? memory.counts.fuzzy : metrics.wrong
+                }}<small> 道</small></strong
+              >
+              <small>{{ i ? "需要进一步巩固" : "需要重新掌握" }}</small>
             </button>
           </div>
           <WrongBook

@@ -66,9 +66,11 @@ function reset() {
 <template>
   <section class="wrong-book">
     <div class="spread" v-if="rows.length">
-      <strong>共 {{ rows.length }} 道{{ fuzzy ? "模糊题" : "错题" }}</strong>
+      <strong>{{ fuzzy ? "模糊题集" : "错题集" }}</strong>
       <div class="row">
-        <button @click="$emit('export', matches)"><Download />导出</button>
+        <button :disabled="!matches.length" @click="$emit('export', matches)">
+          <Download />导出
+        </button>
         <button
           class="solid"
           :disabled="!matches.length"

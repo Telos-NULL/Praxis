@@ -129,3 +129,23 @@ test("选择题补标模糊保留正误、答题次数和当天记忆等级计�
     assert.equal(s.right, Number(ok));
   }
 });
+
+test("判断题标记模糊仍按实际答案统计，重复作答覆盖题集状态", async () => {
+  const { qs, errors } = await parse(await workbook(["判断题测试"], [rows[2]]));
+  assert.deepEqual(errors, []);
+  const s = { activity: {}, objective: 0, right: 0 },
+    v = { right: 0, count: 0 };
+  for (const [pick, rating] of [
+    ["B", "fuzzy"],
+    ["A", "fuzzy"],
+    ["A", "known"],
+  ]) {
+    const ok = correct(qs[0], pick);
+    remember(s, v, { day: 12, choice: true, ok, rating });
+    v.count++;
+    assert.equal(v.wrong, pick === "B");
+    assert.equal(v.rating, rating);
+  }
+  assert.equal(s.objective, 3);
+  assert.equal(s.right, 2);
+});

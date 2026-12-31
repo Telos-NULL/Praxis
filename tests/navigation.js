@@ -49,6 +49,22 @@ try {
   });
   const click = (t) => p.getByText(t, { exact: true }).first().click();
   await click("确认导入");
+  await p.locator(".hero .primary").first().waitFor();
+  assert.deepEqual(await p.locator("nav button").allTextContents(), [
+    "首页",
+    "题库",
+    "刷题",
+    "复习",
+    "统计",
+    "我的",
+  ]);
+  await click("复习");
+  await p.getByText("复习中心", { exact: true }).waitFor();
+  await p.getByText(/当前题库暂无错题/).waitFor();
+  await p.locator(".book-tabs button").last().click();
+  await p.getByText(/当前题库暂无模糊题/).waitFor();
+  await p.goBack();
+  await p.locator(".hero .primary").first().waitFor();
   await click("顺序练习");
   await p.locator(".option").first().waitFor();
   const initial = await p.evaluate(() => history.length);
