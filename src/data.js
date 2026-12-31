@@ -1,4 +1,4 @@
-import { remember } from "./memory.js";
+import { remember, changeConfidence } from "./memory.js";
 import { openDB } from "idb";
 export const uid = () => crypto.randomUUID();
 const candidate =
@@ -248,7 +248,17 @@ export function apply(s, e) {
     else stars.delete(e.q);
     v.star = stars.size > 0;
   }
-  if (e.type === "dismiss") v.wrong = false;
+  if (e.type === "dismiss") {
+    if (e.fuzzy) {
+      if (v.rating === "fuzzy") v.fuzzyDismissed = true;
+    } else v.wrong = false;
+  }
+  if (e.type === "confidence" && changeConfidence(v, e)) {
+    const a = s.tasks.get(e.task)?.answers?.get(id)?.[e.ordinal];
+    if (a?.id === e.target) a.rating = v.rating;
+    const entry = s.history.find((x) => x.id === e.target);
+    if (entry) entry.rating = v.rating;
+  }
   if (e.type === "answer") {
     if (e.session && e.position != null) {
       const slot = JSON.stringify([
@@ -269,6 +279,7 @@ export function apply(s, e) {
       const answers = (task.answers ??= new Map());
       if (!answers.has(id)) answers.set(id, []);
       answers.get(id).push({
+        id: e.id,
         pick: e.pick,
         rating: e.rating,
         ok: e.ok,

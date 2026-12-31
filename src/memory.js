@@ -46,9 +46,20 @@ export function remember(s, v, e) {
   if (v.day === day) stats.repeat++;
   else if (v.count) stats.review++;
   else stats.fresh++;
+  delete v.fuzzyDismissed;
+  delete v.choice;
+  if (e.choice) {
+    // Keep the prior scheduling inputs so changing confidence never counts as another attempt.
+    const { day, level, repeats, need, rating, dueDay } = v;
+    v.choice = {
+      id: e.id,
+      ok: e.ok,
+      before: { day, level, repeats, need, rating, dueDay },
+    };
+  }
   Object.assign(v, forecast(v, rating, day), { rating });
   v[rating] = (v[rating] || 0) + 1;
-  v.wrong = rating === "forgotten";
+  v.wrong = e.subjective ? rating === "forgotten" : !e.ok;
   v.due = v.dueDay * 86400000;
   if (!e.subjective) {
     s.objective++;
@@ -56,6 +67,16 @@ export function remember(s, v, e) {
     s.right += Number(e.ok);
     v.right += Number(e.ok);
   }
+}
+export function changeConfidence(v, e) {
+  if (!v.choice || v.choice.id !== e.target) return false;
+  const rating = e.value ? "fuzzy" : v.choice.ok ? "known" : "forgotten";
+  delete v.fuzzyDismissed;
+  v[v.rating]--;
+  v[rating] = (v[rating] || 0) + 1;
+  Object.assign(v, forecast(v.choice.before, rating, v.day), { rating });
+  v.due = v.dueDay * 86400000;
+  return true;
 }
 export function isDue(v, day) {
   return v.dueDay <= day || (v.day === day && v.need > 0 && v.repeats < 5);
@@ -79,7 +100,7 @@ export function summary(s, questions, day) {
       levels[0]++;
       continue;
     }
-    counts[v.rating]++;
+    if (!v.fuzzyDismissed) counts[v.rating]++;
     if (q.k === 4) {
       rated++;
       if (v.rating === "known") mastered++;

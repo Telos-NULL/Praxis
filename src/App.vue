@@ -667,7 +667,15 @@ async function commitEvent(e, position, owner = bank.value) {
     if (t) t.grading = true;
     tick.value++;
   } else if (
-    ["answer", "star", "note", "dismiss", "defer", "examPick"].includes(e.type)
+    [
+      "answer",
+      "star",
+      "note",
+      "confidence",
+      "dismiss",
+      "defer",
+      "examPick",
+    ].includes(e.type)
   ) {
     apply(owner, e);
     if (e.session) {
@@ -991,7 +999,18 @@ function cancelImport() {
   dropImport(task).catch(() => message("临时资源将在下次清理"));
 }
 const previewQuestion = shallowRef();
-const wrongRows = computed(() => questions.value.filter((x) => state(x).wrong));
+const fuzzyBook = ref(false);
+const bookTitle = computed(() => (fuzzyBook.value ? "模糊题集" : "错题集"));
+const isFuzzy = (v) => v.rating === "fuzzy" && !v.fuzzyDismissed;
+const wrongRows = computed(() =>
+  questions.value.filter((x) =>
+    fuzzyBook.value ? isFuzzy(state(x)) : state(x).wrong,
+  ),
+);
+function openBook(fuzzy) {
+  fuzzyBook.value = fuzzy;
+  go(5);
+}
 const defaultFilters = () => ({
   group: "",
   query: "",
@@ -1001,7 +1020,17 @@ const defaultFilters = () => ({
   open: "",
 });
 const wrongFilters = ref(defaultFilters());
-watch(current, () => (wrongFilters.value = defaultFilters()));
+watch(current, () => {
+  fuzzyBook.value = false;
+  wrongFilters.value = defaultFilters();
+});
+watch(
+  fuzzyBook,
+  () => {
+    wrongFilters.value = defaultFilters();
+  },
+  { flush: "sync" },
+);
 function note(id) {
   tick.value;
   return bank.value?.notes.get(id)?.value || "";
@@ -1020,8 +1049,12 @@ function writer(id) {
   };
 }
 function removeWrong(x) {
-  if (confirm("将这道题移出错题集？答题记录和个人备注会保留。"))
-    safe("移出错题集", () => action("dismiss", { q: x.id }));
+  if (
+    confirm("将这道题移出" + bookTitle.value + "？答题记录和个人备注会保留。")
+  )
+    safe("移出" + bookTitle.value, () =>
+      action("dismiss", { q: x.id, fuzzy: fuzzyBook.value }),
+    );
 }
 const exportOptions = ref({}),
   subset = shallowRef([]);
@@ -1041,7 +1074,7 @@ function exportWrong() {
   const opts = exportOptions.value,
     pack = opts.format === "praxis";
   const pool = opts.filtered ? subset.value : wrongRows.value;
-  const title = name(bank.value) + "_错题集";
+  const title = name(bank.value) + "_" + bookTitle.value;
   const meta = [
     title,
     "",
@@ -1078,7 +1111,7 @@ function exportWrong() {
     String(date.getDate()).padStart(2, "0"),
   ].join("-");
   dismissSheet(() =>
-    safe("导出错题集", async () => {
+    safe("导出" + bookTitle.value, async () => {
       await collect(
         ids(qs),
         undefined,
@@ -1681,7 +1714,7 @@ async function start(mode, one, custom) {
     到期复习: (v) => isDue(v, day.value),
     会: (v) => v.rating === "known",
     不会: (v) => v.rating === "forgotten",
-    模糊: (v) => v.rating === "fuzzy",
+    模糊: isFuzzy,
     顽固题: (v) => v.need && v.repeats >= 5,
   };
   if (filter[mode]) pool = pool.filter((x) => filter[mode](state(x)));
@@ -1776,6 +1809,44 @@ async function start(mode, one, custom) {
   go(2, true);
   await persist();
 }
+const canMark = computed(
+  () => q.value?.k < 2 && !exam.value && session.value?.mode !== "背题模式",
+);
+const marked = computed(() => {
+  const s = session.value;
+  return shown.value ? isFuzzy(state(q.value)) : !!s.marks?.[slot(s.i).key];
+});
+const editableMark = computed(() => {
+  if (!shown.value) return true;
+  const id = state(q.value).choice?.id;
+  return !!id && id === slot(session.value.i).a?.id;
+});
+async function toggleMark() {
+  if (saving.value || ending.value || !editableMark.value) return;
+  stopAuto();
+  const s = session.value,
+    { key, a, ord } = slot(s.i);
+  if (!shown.value) {
+    if (marked.value) delete s.marks[key];
+    else (s.marks ??= {})[key] = true;
+    await persist();
+    return;
+  }
+  saving.value = true;
+  try {
+    await safe("修改模糊标记", () =>
+      action("confidence", {
+        q: q.value.id,
+        target: a.id,
+        task: s.id,
+        ordinal: ord,
+        value: !marked.value,
+      }),
+    );
+  } finally {
+    saving.value = false;
+  }
+}
 function choose(letter) {
   if (shown.value || saving.value || ending.value || !playing.value) return;
   pick.value =
@@ -1800,7 +1871,9 @@ async function submit(rating) {
     x = q.value,
     subjective = x.k === 4,
     ok = subjective ? rating === "known" : correct(x, pick.value);
-  rating = rating || (ok ? "known" : "forgotten");
+  rating =
+    rating ||
+    (canMark.value && marked.value ? "fuzzy" : ok ? "known" : "forgotten");
   const today = dayKey(Date.now()),
     v = forecast(state(x), rating, today);
   const insertAt =
@@ -1824,6 +1897,7 @@ async function submit(rating) {
     const eventData = event(current.value, "answer", {
       epoch: s.epoch,
       ordinal: bank.value.tasks.get(s.id)?.completed?.get(x.id) || 0,
+      choice: canMark.value || undefined,
       multi: x.k === 1 ? marking(x.a, pick.value).category : undefined,
       round: s.round,
       q: x.id,
@@ -1863,7 +1937,7 @@ async function submit(rating) {
     Object.assign(s, { count, hits, subjective: selfCount });
     result.value = ok;
     if (subjective) await next();
-    else if (ok) scheduleNext();
+    else if (ok && rating !== "fuzzy") scheduleNext();
     else if (practice.value.align) {
       const key = frame.value;
       nextTick(() => {
@@ -3008,7 +3082,7 @@ watch(frame, async (key) => {
             : sheet === 'library'
               ? '公共题库'
               : sheet === 'wrong'
-                ? '导出错题集'
+                ? '导出' + bookTitle
                 : sheet === 'notes'
                   ? '题目备注'
                   : '仓库转移'
@@ -3065,7 +3139,7 @@ watch(frame, async (key) => {
         </div>
         <div v-else-if="sheet === 'wrong'" class="wrong-export">
           <div class="spread">
-            <h2>导出错题集</h2>
+            <h2>导出{{ bookTitle }}</h2>
             <button @click="dismissSheet()">取消</button>
           </div>
           <div class="row">
@@ -3210,7 +3284,9 @@ watch(frame, async (key) => {
                   ? bank
                     ? "继续学习"
                     : "开始你的第一次练习"
-                  : ["", "我的题库", "刷题", "学习统计", "我的", "错题集"][page]
+                  : ["", "我的题库", "刷题", "学习统计", "我的", bookTitle][
+                      page
+                    ]
               }}
             </h1>
           </div>
@@ -3456,18 +3532,35 @@ watch(frame, async (key) => {
               />
             </div></section
         ></template>
-        <WrongBook
-          v-if="bank && page === 5"
-          :key="current"
-          :rows="wrongRows"
-          :filters="wrongFilters"
-          :group-name="groupName"
-          :note="note"
-          :save="writer"
-          @train="start('错题训练', null, $event)"
-          @remove="removeWrong"
-          @export="prepareWrong"
-        />
+        <template v-if="bank && page === 5">
+          <div class="row book-tabs">
+            <button
+              :class="{ selected: !fuzzyBook }"
+              :aria-pressed="!fuzzyBook"
+              @click="fuzzyBook = false"
+            >
+              错题 {{ metrics.wrong }}
+            </button>
+            <button
+              :class="{ selected: fuzzyBook }"
+              :aria-pressed="fuzzyBook"
+              @click="fuzzyBook = true"
+            >
+              模糊 {{ memory.counts.fuzzy }}
+            </button>
+          </div>
+          <WrongBook
+            :key="current + bookTitle"
+            :fuzzy="fuzzyBook"
+            :rows="wrongRows"
+            :filters="wrongFilters"
+            :group-name="groupName"
+            :note="note"
+            :save="writer"
+            @train="start(fuzzyBook ? '模糊' : '错题训练', null, $event)"
+            @remove="removeWrong"
+            @export="prepareWrong"
+        /></template>
         <template v-if="loaded && bank && page === 0">
           <section class="hero">
             <div>
@@ -3534,7 +3627,11 @@ watch(frame, async (key) => {
               tabindex="0"
               @keydown.enter="$event.currentTarget.click()"
               @keydown.space.prevent="$event.currentTarget.click()"
-              @click="i === 3 ? go(5) : start(i === 2 ? '每日新题' : modes[i])"
+              @click="
+                i === 3
+                  ? openBook(false)
+                  : start(i === 2 ? '每日新题' : modes[i])
+              "
             >
               <small>{{ title }}</small>
               <h2>{{ n }} <small>题</small></h2>
@@ -3563,7 +3660,7 @@ watch(frame, async (key) => {
               <button
                 v-for="(title, key) in ratings"
                 :class="key"
-                @click="start(title)"
+                @click="key === 'fuzzy' ? openBook(true) : start(title)"
               >
                 {{ title }}　{{ memory.counts[key] }}</button
               ><button v-if="memory.stubborn" @click="start('顽固题')">
@@ -3842,22 +3939,38 @@ watch(frame, async (key) => {
                 <button :disabled="saving || ending" @click="requestFinish">
                   {{ exam ? "交卷" : "结束练习" }}
                 </button>
-                <button
-                  class="solid"
-                  v-if="!shown"
-                  :disabled="!pick"
-                  @click="submit()"
-                >
-                  提交答案</button
-                ><button class="solid" v-else :disabled="saving" @click="next">
-                  {{
-                    session.count >= session.ids.length ||
-                    (session.mode === "背题模式" &&
-                      session.i + 1 === session.ids.length)
-                      ? "完成练习"
-                      : "下一题"
-                  }}<ArrowRight />
-                </button></div
+                <div class="row choice-actions">
+                  <button
+                    v-if="canMark && editableMark"
+                    :class="{ fuzzy: marked }"
+                    :aria-pressed="marked"
+                    :disabled="saving || ending"
+                    @click="toggleMark"
+                  >
+                    {{ marked ? "✓ 模糊" : "模糊" }}
+                  </button>
+                  <button
+                    class="solid"
+                    v-if="!shown"
+                    :disabled="!pick"
+                    @click="submit()"
+                  >
+                    提交答案</button
+                  ><button
+                    class="solid"
+                    v-else
+                    :disabled="saving"
+                    @click="next"
+                  >
+                    {{
+                      session.count >= session.ids.length ||
+                      (session.mode === "背题模式" &&
+                        session.i + 1 === session.ids.length)
+                        ? "完成练习"
+                        : "下一题"
+                    }}<ArrowRight />
+                  </button>
+                </div></div
             ></template>
             <QuestionNote
               v-if="!exam"

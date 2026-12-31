@@ -27,7 +27,15 @@ try {
   await p.waitForTimeout(320);
   if (process.env.SHOT)
     await p.screenshot({ path: "test-results/library.png" });
-  await click("导入");
+  assert.equal(
+    await p.locator(".library-item").filter({ hasText: /EDA/ }).count(),
+    2,
+  );
+  await p
+    .locator(".library-item")
+    .filter({ hasText: /960 题/ })
+    .getByText("导入", { exact: true })
+    .click();
   await p.getByText(/共 960 题/).waitFor();
   await click("确认导入");
   await p.getByText("开始今日任务", { exact: true }).waitFor();

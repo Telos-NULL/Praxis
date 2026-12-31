@@ -66,9 +66,12 @@ async function run({ op, file, qs, meta, rows, config }) {
         IDBKeyRange.bound(key, [...key, []]),
         "prev",
       );
+      const changes = new Map();
       let count = 0;
       while (cursor && (config.answer || count < 100)) {
         const e = cursor.value;
+        if (e.type === "confidence" && !changes.has(e.target))
+          changes.set(e.target, e.value);
         if (
           e.type === "answer" &&
           e.b === config.b &&
@@ -80,6 +83,12 @@ async function run({ op, file, qs, meta, rows, config }) {
               const key = e.multi || marking(config.answer, e.pick).category;
               multi[key] = (multi[key] || 0) + 1;
             }
+            if (changes.has(e.id))
+              e.rating = changes.get(e.id)
+                ? "fuzzy"
+                : e.ok
+                  ? "known"
+                  : "forgotten";
             if (count++ < 100) list.push(e);
           }
         }

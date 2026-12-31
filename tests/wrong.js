@@ -51,6 +51,13 @@ try {
     await main.click();
     await p.locator(".option").nth(1).click();
     await p.locator(".question-card aside").waitFor();
+    const mark = p.locator(".choice-actions button[aria-pressed]");
+    await mark.click();
+    await p.locator(".choice-actions [aria-pressed=true]").waitFor();
+    await mark.click();
+    await p.locator(".choice-actions [aria-pressed=false]").waitFor();
+    await mark.click();
+    await p.locator(".choice-actions [aria-pressed=true]").waitFor();
     await click("添加备注");
     const note = "注意单位\n重新计算";
     await p.locator(".personal textarea").fill(note);
@@ -64,6 +71,12 @@ try {
     assert.equal(await p.locator(".personal p").innerText(), note);
     await p.reload();
     await book();
+    await p.locator(".book-tabs button").last().click();
+    await item.click();
+    assert.equal(await p.locator(".personal p").innerText(), note);
+    await click("移出模糊题集");
+    await p.getByText(/当前题库暂无模糊题/).waitFor();
+    await p.locator(".book-tabs button").first().click();
     await p.locator(".wrong-book input[type=search]").fill("重新");
     await item.click();
     assert.equal(await p.locator(".personal p").innerText(), note);

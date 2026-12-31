@@ -45,7 +45,13 @@ test("发布模板与 Praxis 导出模板一致", async () => {
     if (n === 1) assert.match(content, /Praxis/);
   }
 });
-import { forecast, remember, summary, rebuildList } from "../src/memory.js";
+import {
+  forecast,
+  changeConfidence,
+  remember,
+  summary,
+  rebuildList,
+} from "../src/memory.js";
 test("选项 2 到 8 项，解析留空，非连续选项拒绝", async () => {
   const sample = Array.from({ length: 7 }, (_, i) => [
     String(i + 1),
@@ -97,4 +103,29 @@ test("当天只调整一次跨天记忆等级，模糊不计入客观正确率",
     }),
     ["a", "b", "a", "c", "b"],
   );
+});
+
+test("选择题补标模糊保留正误、答题次数和当天记忆等级计算基准", () => {
+  for (const ok of [true, false]) {
+    const s = { activity: {}, objective: 0, right: 0 },
+      v = { right: 0, level: 4, count: 1 };
+    remember(s, v, {
+      day: 8,
+      choice: true,
+      id: "a",
+      ok,
+      rating: ok ? "known" : "forgotten",
+    });
+    const due = v.due;
+    assert.equal(changeConfidence(v, { target: "old", value: true }), false);
+    changeConfidence(v, { target: "a", value: true });
+    assert.equal(v.level, 3);
+    assert.equal(v.wrong, !ok);
+    assert.equal(v.rating, "fuzzy");
+    changeConfidence(v, { target: "a", value: false });
+    assert.equal(v.due, due);
+    assert.equal(v.fuzzy, 0);
+    assert.equal(s.objective, 1);
+    assert.equal(s.right, Number(ok));
+  }
 });

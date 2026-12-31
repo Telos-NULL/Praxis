@@ -8,7 +8,14 @@ import SelectMenu from "./SelectMenu.vue";
 import ToggleSwitch from "./ToggleSwitch.vue";
 import { kinds } from "./book.js";
 import { imagePattern } from "./assets.js";
-const p = defineProps(["rows", "filters", "note", "save", "groupName"]);
+const p = defineProps([
+  "fuzzy",
+  "rows",
+  "filters",
+  "note",
+  "save",
+  "groupName",
+]);
 defineEmits(["train", "remove", "export"]);
 const f = p.filters;
 const editing = ref("");
@@ -59,7 +66,7 @@ function reset() {
 <template>
   <section class="wrong-book">
     <div class="spread" v-if="rows.length">
-      <strong>共 {{ rows.length }} 道错题</strong>
+      <strong>共 {{ rows.length }} 道{{ fuzzy ? "模糊题" : "错题" }}</strong>
       <div class="row">
         <button @click="$emit('export', matches)"><Download />导出</button>
         <button
@@ -91,7 +98,9 @@ function reset() {
         <small>匹配 {{ matches.length }} 道题</small>
         <button @click="reset">清除筛选</button>
       </div>
-      <p v-if="!visible.length">没有符合条件的错题，试试其他筛选条件。</p>
+      <p v-if="!visible.length">
+        没有符合条件的{{ fuzzy ? "模糊题" : "错题" }}，试试其他筛选条件。
+      </p>
       <div v-for="x in visible.slice(0, f.limit)" :key="x.id" class="entry">
         <button
           class="list"
@@ -122,13 +131,18 @@ function reset() {
             :value="note(x.id)"
             :save="save(x.id)"
           />
-          <button @click="$emit('remove', x)">移出错题集</button>
+          <button @click="$emit('remove', x)">
+            移出{{ fuzzy ? "模糊题集" : "错题集" }}
+          </button>
         </div>
       </div>
       <button v-if="matches.length > f.limit" @click="f.limit += 30">
         加载更多
       </button>
     </template>
+    <p v-else-if="fuzzy">
+      当前题库暂无模糊题。标记为模糊的题目会自动收录到这里。
+    </p>
     <p v-else>当前题库暂无错题。答错的题目会自动收录到这里。</p>
   </section>
 </template>

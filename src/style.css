@@ -1587,3 +1587,15 @@ dialog.tool-sheet.card-drawer {
 .wrong-export .auto-switch {
   justify-content: space-between;
 }
+
+.book-tabs {
+  margin-bottom: 12px;
+}
+@media (max-width: 400px) {
+  .question-card .spread:has(.choice-actions) button {
+    padding-inline: 10px;
+  }
+  .choice-actions {
+    gap: 6px;
+  }
+}
